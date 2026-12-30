@@ -1,642 +1,1791 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>sunrise.py — 2026 → 2027</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body {
-      width: 100%;
-      height: 100%;
-      height: 100dvh;
-      background: #050608;
-      overflow: hidden;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      touch-action: manipulation;
-    }
-    canvas {
-      display: block;
-      width: 100vw;
-      height: 100dvh;
-    }
-    .hud {
-      position: fixed;
-      top: max(10px, env(safe-area-inset-top));
-      left: max(10px, env(safe-area-inset-left));
-      z-index: 30;
-      display: flex;
-      gap: 6px;
-      align-items: center;
-      background: rgba(8, 10, 14, 0.72);
-      border: 1px solid rgba(255,255,255,0.14);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
-      padding: 6px 10px;
-      border-radius: 10px;
-      color: #e5e7eb;
-      font-size: 12px;
-    }
-    .hud button {
-      background: rgba(250, 204, 21, 0.16);
-      color: #fde047;
-      border: 1px solid rgba(250, 204, 21, 0.45);
-      padding: 4px 10px;
-      border-radius: 6px;
-      cursor: pointer;
-      font-size: 12px;
-      font-family: inherit;
-    }
-    .hud input[type="range"] {
-      width: clamp(80px, 18vw, 150px);
-      accent-color: #facc15;
-    }
-  </style>
-</head>
-<body>
-  <div class="hud">
-    <button id="toggleBtn">Pause</button>
-    <button id="replayBtn">Replay</button>
-    <input id="seek" type="range" min="0" max="10.8" step="0.01" value="0" />
-    <span id="timeLabel">0.0s</span>
-  </div>
-  <canvas id="scene"></canvas>
-
-  <script>
-    const canvas = document.getElementById("scene");
-    const ctx = canvas.getContext("2d");
-
-    const dayCanvas = document.createElement("canvas");
-    const dctx = dayCanvas.getContext("2d");
-
-    const toggleBtn = document.getElementById("toggleBtn");
-    const replayBtn = document.getElementById("replayBtn");
-    const seek = document.getElementById("seek");
-    const timeLabel = document.getElementById("timeLabel");
-
-    const DURATION = 10.8;
-    let playing = true;
-    let simTime = 0;
-    let lastTs = null;
-
-    let W = 0, H = 0, dpr = 1;
-    let SCENE_H = 0, HORIZON_Y = 0, SUN_X = 0, SUN_R = 0, YEAR_Y = 0;
-    let isCompact = false;
-
-    const CODE_LINES = [
-      "@kimseenam.lab / sunrise.py · sun()",
-      "12 def ease(t, a, b):",
-      "13   x = np.clip((t - a) / (b - a), 0, 1)",
-      "14   return x * x * (3 - 2 * x)",
-      "15 def sun(t):",
-      "16     if t < 2.3 or t > 9:",
-      "17         return sinking(t)",
-      "18     return 1.25 * ease(t, 2.3, 4.1) + rest(t)",
-      "19 def color(t):",
-      "20   x = min(t * 2.75, .85 + (10.75 - t) / 1.45)",
-      "21   return max(x, 0) ** 1.7",
-      "22 def evening(t, up):",
-      "23     late = .7 + (1 - up)",
-      "24     fade = 1 - ease(t, .2 + late, 1.6 + late)",
-      "25     return fade * ease(t, 9, 10.9)",
-      "26 def morning(t, up):",
-      "27     dawn = ease(t, 2.1 + .8 * up, 3.1 + .9 * up)",
-      "28     return dawn * ease(t, 9, 10.9)",
-      "29 def night(t, up):",
-      "30     return 1 - evening(t, up) - morning(t, up)",
-      "31 def year(t):",
-      "32     return FROM if t < 1.9 else TO",
-      "33 def zero(text):",
-      "34     return text.index(\"0\")",
-      "35 def lean():",
-      "36     return ease(t, 5.0, 6.3) - ease(t, 9, 10.6)",
-      "37 def message(t, k):",
-      "38     on = ease(t, 1.3 + .035 * k, 3.7 + .035 * k)",
-      "39     return on * ease(t, 9, 9.7)"
-    ];
-
-    function clamp01(v) { return Math.max(0, Math.min(1, v)); }
-    function ease(t, a, b) {
-      const x = clamp01((t - a) / (b - a));
-      return x * x * (3 - 2 * x);
-    }
-    function lerp(a, b, f) { return a + (b - a) * f; }
-    function lerpColor(c1, c2, f) {
-      return [
-        Math.round(lerp(c1[0], c2[0], f)),
-        Math.round(lerp(c1[1], c2[1], f)),
-        Math.round(lerp(c1[2], c2[2], f))
-      ];
-    }
-
-    const dotPatCanvas = document.createElement("canvas");
-    dotPatCanvas.width = 6;
-    dotPatCanvas.height = 6;
-    const dp = dotPatCanvas.getContext("2d");
-    dp.fillStyle = "rgba(255,255,255,0.16)";
-    dp.fillRect(0, 0, 6, 6);
-    dp.fillStyle = "#eef1f7";
-    dp.beginPath();
-    dp.arc(3, 3, 1.75, 0, Math.PI * 2);
-    dp.fill();
-    const dotPattern = ctx.createPattern(dotPatCanvas, "repeat");
-
-    function resize() {
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
-      W = window.innerWidth;
-      H = window.innerHeight;
-      isCompact = W < 680;
-
-      canvas.width = Math.round(W * dpr);
-      canvas.height = Math.round(H * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      const codeRatio = isCompact ? 0.30 : (W < 1024 ? 0.27 : 0.25);
-      const codeH = Math.max(150, Math.min(285, Math.round(H * codeRatio)));
-      SCENE_H = H - codeH;
-      HORIZON_Y = SCENE_H * 0.63;
-
-      const unit = Math.min(W, SCENE_H * 1.15);
-      SUN_R = Math.max(30, Math.min(72, unit * 0.095));
-      YEAR_Y = HORIZON_Y - SUN_R * 1.55;
-      SUN_X = W * 0.5 - SUN_R * 1.05;
-
-      dayCanvas.width = Math.max(1, Math.round(W));
-      dayCanvas.height = Math.max(1, Math.round(SCENE_H));
-    }
-
-    window.addEventListener("resize", resize);
-    resize();
-
-    function getSun(t) {
-      if (t < 1.9) return 0.87 * (1 - ease(t, 0.0, 1.75));
-      if (t < 2.35) return 0;
-      if (t <= 9.0) return ease(t, 2.35, 4.3);
-      return 1 - ease(t, 9.0, 10.6) * 0.45;
-    }
-
-    function getReveal(t) {
-      if (t < 2.65) return 0;
-      if (t <= 8.8) return ease(t, 2.65, 4.15);
-      return 1 - ease(t, 8.8, 10.45);
-    }
-
-    function renderDayScene(t, sunLevel) {
-      dctx.clearRect(0, 0, W, SCENE_H);
-
-      const sky = dctx.createLinearGradient(0, 0, 0, HORIZON_Y);
-      sky.addColorStop(0.0, "#759dd2");
-      sky.addColorStop(0.45, "#adc5e3");
-      sky.addColorStop(0.76, "#e8b4ae");
-      sky.addColorStop(1.0, "#f5c28c");
-      dctx.fillStyle = sky;
-      dctx.fillRect(0, 0, W, HORIZON_Y);
-
-      const cloudDefs = [
-        [0.18, 0.24, 0.20, 0.06], [0.46, 0.19, 0.25, 0.075], [0.78, 0.28, 0.22, 0.065],
-        [0.28, 0.44, 0.26, 0.055], [0.72, 0.48, 0.24, 0.06], [0.10, 0.56, 0.18, 0.048]
-      ];
-      for (const [cx, cy, rx, ry] of cloudDefs) {
-        const px = cx * W + Math.sin(t * 0.22 + cx * 10) * 10;
-        const py = cy * HORIZON_Y;
-        const r = Math.max(40, rx * W);
-        const g = dctx.createRadialGradient(px, py, 4, px, py, r);
-        g.addColorStop(0, "rgba(255, 244, 236, 0.72)");
-        g.addColorStop(1, "rgba(255, 244, 236, 0)");
-        dctx.fillStyle = g;
-        dctx.beginPath();
-        dctx.ellipse(px, py, r, Math.max(16, ry * HORIZON_Y), 0, 0, Math.PI * 2);
-        dctx.fill();
-      }
-
-      const sunY = lerp(HORIZON_Y + SUN_R * 0.9, YEAR_Y, sunLevel);
-      const sGlow = dctx.createRadialGradient(SUN_X, sunY, SUN_R * 0.2, SUN_X, sunY, SUN_R * 2.8);
-      sGlow.addColorStop(0, "rgba(255, 249, 224, 0.98)");
-      sGlow.addColorStop(0.42, "rgba(255, 206, 138, 0.58)");
-      sGlow.addColorStop(1, "rgba(255, 160, 100, 0)");
-      dctx.fillStyle = sGlow;
-      dctx.beginPath();
-      dctx.arc(SUN_X, sunY, SUN_R * 2.8, 0, Math.PI * 2);
-      dctx.fill();
-
-      dctx.save();
-      dctx.beginPath();
-      dctx.rect(0, 0, W, HORIZON_Y);
-      dctx.clip();
-      const discGrad = dctx.createLinearGradient(SUN_X, sunY - SUN_R, SUN_X, sunY + SUN_R);
-      discGrad.addColorStop(0, "#fffdf0");
-      discGrad.addColorStop(1, "#ffd490");
-      dctx.fillStyle = discGrad;
-      dctx.beginPath();
-      dctx.arc(SUN_X, sunY, SUN_R * 1.15, 0, Math.PI * 2);
-      dctx.fill();
-      dctx.restore();
-
-      const sea = dctx.createLinearGradient(0, HORIZON_Y, 0, SCENE_H);
-      sea.addColorStop(0.0, "#d7a9a5");
-      sea.addColorStop(0.28, "#b2a7c0");
-      sea.addColorStop(0.65, "#6b7da8");
-      sea.addColorStop(1.0, "#24304c");
-      dctx.fillStyle = sea;
-      dctx.fillRect(0, HORIZON_Y, W, SCENE_H - HORIZON_Y);
-
-      for (let y = HORIZON_Y + 3; y < SCENE_H - 20; y += 5) {
-        const p = (y - HORIZON_Y) / Math.max(1, SCENE_H - HORIZON_Y);
-        const rw = lerp(SUN_R * 1.4, SUN_R * 3.8, p) * (0.65 + 0.35 * Math.sin(y * 0.38 + t * 5));
-        const a = Math.max(0, 0.56 - p * 0.42) * sunLevel;
-        dctx.fillStyle = `rgba(255, 224, 178, ${a})`;
-        dctx.fillRect(SUN_X - rw / 2 + Math.sin(t * 2.4 + y * 0.12) * 8, y, rw, 2.2);
-      }
-
-      // Brick / tile grid with slight per-brick contrast
-      const bh = 7, bw = 24;
-      for (let y = 0; y < SCENE_H; y += bh) {
-        const row = Math.floor(y / bh);
-        const off = (row % 2) * (bw / 2);
-        dctx.fillStyle = "rgba(22, 28, 45, 0.18)";
-        dctx.fillRect(0, y, W, 1);
-        for (let x = -bw + off; x < W + bw; x += bw) {
-          dctx.fillRect(x, y, 1, bh);
-          const v = Math.sin(row * 17.3 + x * 0.21);
-          if (v > 0.55) {
-            dctx.fillStyle = "rgba(255,255,255,0.045)";
-            dctx.fillRect(x + 1, y + 1, bw - 2, bh - 2);
-            dctx.fillStyle = "rgba(22, 28, 45, 0.18)";
-          }
-        }
-      }
-
-      // Birds
-      const birdA = ease(t, 4.6, 6.2) * (1 - ease(t, 8.8, 9.8));
-      if (birdA > 0.02) {
-        dctx.save();
-        dctx.strokeStyle = `rgba(24, 30, 46, ${birdA * 0.85})`;
-        dctx.lineWidth = 1.6;
-        const flock = [
-          [0.74, 0.40, 1.0], [0.78, 0.38, 0.85], [0.82, 0.43, 0.78],
-          [0.85, 0.40, 0.9], [0.89, 0.44, 0.72], [0.92, 0.41, 0.8],
-          [0.70, 0.46, 0.7], [0.64, 0.50, 0.6], [0.67, 0.52, 0.55]
-        ];
-        for (const [bx, by, sc] of flock) {
-          const x = bx * W - (t - 4.6) * 7;
-          const y = by * HORIZON_Y + Math.sin(t * 1.4 + bx * 20) * 3;
-          const flap = Math.sin(t * 8 + bx * 30) * 4 * sc;
-          dctx.beginPath();
-          dctx.moveTo(x - 8 * sc, y - flap);
-          dctx.quadraticCurveTo(x - 3 * sc, y - 4 * sc, x, y);
-          dctx.quadraticCurveTo(x + 3 * sc, y - 4 * sc, x + 8 * sc, y - flap);
-          dctx.stroke();
-        }
-        dctx.restore();
-      }
-    }
-
-    function renderAsciiBase(t, sunLevel) {
-      ctx.fillStyle = "#040508";
-      ctx.fillRect(0, 0, W, SCENE_H);
-
-      const evening = t < 2.2 ? clamp01(1 - ease(t, 0.2, 1.85)) : (t > 9.0 ? ease(t, 9.0, 10.6) : 0);
-      const night = 1 - evening;
-
-      if (night > 0.1) {
-        ctx.fillStyle = `rgba(255,255,255,${night * 0.92})`;
-        const count = Math.min(180, Math.round(W * 0.18));
-        for (let i = 0; i < count; i++) {
-          const sx = ((i * 173.3) % 1) * W;
-          const sy = ((i * 89.7) % 0.95) * HORIZON_Y;
-          const r = (i % 5 === 0) ? 2.2 : 1.1;
-          ctx.fillRect(sx, sy, r, r);
-        }
-      }
-
-      const stepY = 7;
-      for (let y = 0; y < SCENE_H; y += stepY) {
-        const isSea = y >= HORIZON_Y;
-        const p = isSea ? (y - HORIZON_Y) / Math.max(1, SCENE_H - HORIZON_Y) : y / Math.max(1, HORIZON_Y);
-
-        let col;
-        if (!isSea) {
-          const eCol = lerpColor([62, 24, 34], [242, 128, 72], p);
-          const nCol = [28, 34, 52];
-          col = lerpColor(nCol, eCol, evening);
-        } else {
-          const eCol = lerpColor([228, 120, 74], [38, 22, 34], p);
-          const nCol = lerpColor([42, 50, 82], [18, 20, 34], p);
-          col = lerpColor(nCol, eCol, evening);
-        }
-
-        const density = isSea ? (0.42 + 0.45 * (1 - p)) : (0.16 + 0.65 * evening * p);
-        if (density < 0.08) continue;
-
-        ctx.fillStyle = `rgba(${col[0]},${col[1]},${col[2]},${clamp01(density + 0.22)})`;
-        const barCount = Math.floor((W / 20) * (0.75 + 0.25 * Math.sin(y * 0.7 + t * 0.8)));
-        for (let i = 0; i < barCount; i++) {
-          const bx = ((i * 37.9 + y * 11.3) % W);
-          const bw = 4 + ((i * 13 + y) % 18);
-          ctx.fillRect(bx, y, bw, 2.5);
-        }
-      }
-
-      if (sunLevel > 0.02) {
-        const sunY = lerp(HORIZON_Y + SUN_R * 0.9, YEAR_Y, sunLevel);
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(0, 0, W, HORIZON_Y);
-        ctx.clip();
-        ctx.fillStyle = evening > 0.2 ? "#f8dcc0" : "#e5eaf5";
-        ctx.beginPath();
-        ctx.arc(SUN_X, sunY, SUN_R, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = "rgba(20, 14, 18, 0.28)";
-        for (let sy = sunY - SUN_R; sy < sunY + SUN_R; sy += 5) {
-          ctx.fillRect(SUN_X - SUN_R, sy, SUN_R * 2, 1.5);
-        }
-        ctx.restore();
-      }
-    }
-
-    // ASCII transition bars/glyphs along the reveal boundary
-    function renderAsciiTransition(t, reveal) {
-      if (reveal <= 0.01 || reveal >= 0.99) return;
-      const maxR = Math.hypot(W, SCENE_H) * 0.95;
-      const edgeR = reveal * maxR;
-      const band = Math.max(48, SUN_R * 1.4);
-      const glyphs = ["-", "=", "+", "*", "#", ":", "."];
-
-      ctx.save();
-      ctx.font = "11px monospace";
-      ctx.textBaseline = "middle";
-      const step = 14;
-      for (let y = 0; y < SCENE_H; y += step) {
-        for (let x = 0; x < W; x += step) {
-          const dist = Math.hypot(x - SUN_X, y - YEAR_Y);
-          const dEdge = Math.abs(dist - edgeR);
-          if (dEdge > band) continue;
-          const strength = 1 - dEdge / band;
-          const idx = Math.floor((x * 0.13 + y * 0.19 + t * 12) % glyphs.length);
-          ctx.fillStyle = `rgba(235, 215, 195, ${strength * 0.55})`;
-          ctx.fillText(glyphs[Math.abs(idx)], x, y);
-        }
-      }
-      ctx.restore();
-    }
-
-    function drawYearText(t, reveal) {
-      const fontSize = Math.round(SUN_R * 2.55);
-      const is2027 = t >= 1.9;
-      const lastDigit = is2027 ? "7" : "6";
-      const isDayStyle = reveal > 0.45;
-
-      ctx.save();
-      ctx.font = `800 ${fontSize}px Georgia, 'Times New Roman', serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-
-      const slot = SUN_R * 2.08;
-      const x1 = SUN_X - slot;
-      const x2 = SUN_X;
-      const x3 = SUN_X + slot;
-      const x4 = SUN_X + slot * 1.98;
-
-      const fill = isDayStyle ? "#1b2a48" : dotPattern;
-      const stroke = isDayStyle ? "transparent" : "rgba(255,255,255,0.65)";
-      ctx.lineWidth = 2.0;
-      ctx.fillStyle = fill;
-      ctx.strokeStyle = stroke;
-
-      // '2', '2', '6/7'
-      for (const [ch, x] of [["2", x1], ["2", x3], [lastDigit, x4]]) {
-        ctx.fillText(ch, x, YEAR_Y);
-        if (!isDayStyle) ctx.strokeText(ch, x, YEAR_Y);
-      }
-
-      // '0': faded during 2026 sink (0.4s..1.8s), hidden at gap (1.8s..2.8s), solid navy in 2027
-      let zeroAlpha = 0;
-      if (t < 1.8) {
-        zeroAlpha = 1 - ease(t, 0.3, 1.75);
-      } else if (t >= 2.85) {
-        zeroAlpha = ease(t, 2.85, 3.85) * (1 - ease(t, 9.2, 10.3));
-      }
-      if (zeroAlpha > 0.02) {
-        ctx.globalAlpha = zeroAlpha;
-        ctx.fillStyle = isDayStyle ? "#1b2a48" : dotPattern;
-        ctx.fillText("0", x2, YEAR_Y);
-        if (!isDayStyle) ctx.strokeText("0", x2, YEAR_Y);
-        ctx.globalAlpha = 1;
-      }
-      ctx.restore();
-
-      // "happy new year"
-      const phrase = "happy new year";
-      const baseAlpha = 1 - ease(t, 9.0, 9.8);
-      if (t > 3.1 && baseAlpha > 0.01) {
-        const pSize = Math.round(SUN_R * 0.88);
-        ctx.save();
-        ctx.font = `700 ${pSize}px Georgia, 'Times New Roman', serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        const stepX = pSize * 0.62;
-        const startX = W * 0.5 - ((phrase.length - 1) * stepX) / 2;
-        const py = Math.max(54, YEAR_Y - SUN_R * 2.55);
-
-        for (let k = 0; k < phrase.length; k++) {
-          const chAlpha = ease(t, 3.1 + k * 0.07, 3.7 + k * 0.07) * baseAlpha;
-          if (chAlpha <= 0.01) continue;
-          ctx.globalAlpha = chAlpha;
-          ctx.fillStyle = "#192642";
-          ctx.fillText(phrase[k], startX + k * stepX, py);
-        }
-        ctx.restore();
-      }
-    }
-
-    function drawCouple(t) {
-      const lean = ease(t, 5.0, 6.3) - ease(t, 9.0, 10.6);
-      const scale = Math.max(0.8, Math.min(1.4, Math.min(W, SCENE_H * 1.1) / 510));
-      const baseY = SCENE_H + 2;
-      const cx = SUN_X + SUN_R * 0.12;
-
-      ctx.save();
-      ctx.fillStyle = "#07080d";
-
-      // Grassy hill
-      ctx.beginPath();
-      ctx.moveTo(0, baseY);
-      ctx.lineTo(0, SCENE_H - 16 * scale);
-      ctx.quadraticCurveTo(W * 0.25, SCENE_H - 34 * scale, W * 0.52, SCENE_H - 26 * scale);
-      ctx.quadraticCurveTo(W * 0.78, SCENE_H - 18 * scale, W, SCENE_H - 8 * scale);
-      ctx.lineTo(W, baseY);
-      ctx.closePath();
-      ctx.fill();
-
-      // Dense grass blades
-      ctx.strokeStyle = "#07080d";
-      ctx.lineWidth = 1.6;
-      for (let gx = 3; gx < W; gx += 5) {
-        const tCurve = gx / W;
-        const gy = SCENE_H - (16 + Math.sin(tCurve * Math.PI) * 13) * scale;
-        const gh = (5 + ((gx * 23) % 13)) * scale;
-        const tilt = ((gx % 5) - 2) * 2.6 * scale;
-        ctx.beginPath();
-        ctx.moveTo(gx, gy + 4);
-        ctx.lineTo(gx + tilt, gy - gh);
-        ctx.stroke();
-      }
-
-      ctx.save();
-      ctx.translate(cx, SCENE_H - 22 * scale);
-      ctx.scale(scale, scale);
-
-      // Guy (left)
-      ctx.save();
-      ctx.translate(-20, 0);
-      ctx.beginPath();
-      ctx.moveTo(-36, 26);
-      ctx.bezierCurveTo(-37, -18, -33, -50, -21, -64);
-      ctx.bezierCurveTo(-14, -72, -5, -74, 2, -74);
-      ctx.bezierCurveTo(13, -74, 23, -70, 29, -60);
-      ctx.bezierCurveTo(35, -48, 33, -16, 30, 26);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillRect(-8, -85, 16, 17);
-      ctx.beginPath();
-      ctx.ellipse(0, -98, 16, 18, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(-1, -106, 17, 11, -0.1, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      // Girl (right — leans directly onto his shoulder/head)
-      ctx.save();
-      ctx.translate(16, 3);
-      ctx.rotate(-lean * 0.26);
-      ctx.beginPath();
-      ctx.moveTo(-26, 24);
-      ctx.bezierCurveTo(-27, -14, -24, -40, -16, -54);
-      ctx.bezierCurveTo(-10, -62, -2, -64, 4, -64);
-      ctx.bezierCurveTo(13, -64, 21, -59, 25, -48);
-      ctx.bezierCurveTo(29, -34, 27, -10, 26, 24);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillRect(-5.5, -75, 11, 15);
-      ctx.save();
-      ctx.translate(-3, -74);
-      ctx.rotate(-lean * 0.34);
-      ctx.beginPath();
-      ctx.ellipse(0, -14, 14, 15.5, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.ellipse(2, -19, 14.5, 10.5, 0.15, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(13, -24, 8.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-      ctx.restore();
-
-      ctx.restore();
-      ctx.restore();
-    }
-
-    function drawCodePanel(t, sunLevel) {
-      const barY = SCENE_H;
-      const barH = 26;
-
-      ctx.fillStyle = "#08090c";
-      ctx.fillRect(0, barY, W, barH);
-      const yr = t < 1.9 ? 2026 : 2027;
-      ctx.fillStyle = "#e5e7eb";
-      ctx.font = `${isCompact ? 11.5 : 12.5}px ui-monospace, Menlo, Consolas, monospace`;
-      ctx.fillText(
-        `${t.toFixed(1)}s   sun ${Math.round(sunLevel * 100)}%   year ${yr}`,
-        14,
-        barY + 17
-      );
-
-      ctx.fillStyle = "#0b0d12";
-      ctx.fillRect(0, barY + barH, W, H - barY - barH);
-
-      const codeAreaH = H - barY - barH;
-      const lineH = isCompact ? 18 : 20;
-      const visibleLines = Math.max(4, Math.floor((codeAreaH - 18) / lineH));
-      const activeIdx = Math.min(
-        CODE_LINES.length - 1,
-        Math.floor((t / DURATION) * CODE_LINES.length)
-      );
-      const start = Math.max(0, activeIdx - Math.floor(visibleLines * 0.3));
-
-      ctx.font = `${isCompact ? 11.5 : 12.5}px ui-monospace, Menlo, Consolas, monospace`;
-      for (let i = 0; i < visibleLines; i++) {
-        const idx = start + i;
-        if (idx >= CODE_LINES.length) break;
-        const y = barY + barH + 20 + i * lineH;
-        if (idx === activeIdx) {
-          ctx.fillStyle = "rgba(250, 204, 21, 0.14)";
-          ctx.fillRect(0, y - 13, W, lineH);
-          ctx.fillStyle = "#fde047";
-        } else {
-          ctx.fillStyle = "#a1a9b8";
-        }
-        ctx.fillText(CODE_LINES[idx], 14, y);
-      }
-    }
-
-    function renderFrame(t) {
-      const sunLevel = getSun(t);
-      const reveal = getReveal(t);
-
-      renderAsciiBase(t, sunLevel);
-
-      if (reveal > 0.01) {
-        renderDayScene(t, sunLevel);
-        ctx.save();
-        const maxR = Math.hypot(W, SCENE_H) * 0.95;
-        ctx.beginPath();
-        ctx.arc(SUN_X, YEAR_Y, reveal * maxR, 0, Math.PI * 2);
-        ctx.clip();
-        ctx.drawImage(dayCanvas, 0, 0);
-        ctx.restore();
-      }
-
-      renderAsciiTransition(t, reveal);
-      drawYearText(t, reveal);
-      drawCouple(t);
-      drawCodePanel(t, sunLevel);
-    }
-
-    function loop(ts) {
-      if (lastTs === null) lastTs = ts;
-      const dt = (ts - lastTs) / 1000;
-      lastTs = ts;
-
-      if (playing) {
-        simTime += dt;
-        if (simTime > DURATION) simTime = 0;
-        seek.value = simTime.toFixed(2);
-      }
-      timeLabel.textContent = `${simTime.toFixed(1)}s`;
-      renderFrame(simTime);
-      requestAnimationFrame(loop);
-    }
-
-    toggleBtn.addEventListener("click", () => {
-      playing = !playing;
-      toggleBtn.textContent = playing ? "Pause" : "Play";
+#!/usr/bin/env python3
+"""
+HAPPY NEW YEAR 2027: a countdown and fireworks drawn in text characters. By @Exa.lab
+
+    pip install numpy
+    python fireworks.py                 plays in your browser (writes fireworks.html next to this file)
+    python fireworks.py --terminal      plays in the terminal: make the window large and the font small first
+
+Nothing here is a video or a recording. Every frame is worked out from the second t: frame(t) gives the characters
+and their colours at any moment, alone. Good places to start changing things:
+
+    HUES       the colours               SHOW     which shell opens when, where and how large
+    COUNT      the digits 3 2 1          YEAR     the last line, made of # signs
+    ACCENT     the second colour, try "violet"
+
+Free for personal use: run it, learn from it, change it, post what you make with it (a mention of @kimseenam.lab is
+nice). Please do not sell this file or a changed copy of it. No warranty.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import shutil
+import sys
+import time
+import webbrowser
+import zlib
+from dataclasses import dataclass, replace
+from functools import lru_cache
+from pathlib import Path
+
+try:
+    import numpy as np
+except ImportError:
+    sys.exit("This needs numpy. Install it with:  pip install numpy   (or: python3 -m pip install numpy)")
+
+
+COLS, ROWS = 120, 128                              # cells of the whole 9:16 picture, a cell is 9 x 15
+SHOWN = 88                                         # rows that are drawn, the rest is empty
+RATIO = 16 / 9
+FPS, LENGTH = 30, 13.5                             # frames per second, seconds per loop
+WATER = (0.622, 0.686)                             # the band of river
+
+
+# ---- small maths
+def smoothstep(e0, e1, x):
+    t = np.clip((np.asarray(x, float) - e0) / (e1 - e0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def smootherstep(e0, e1, x):
+    t = np.clip((np.asarray(x, float) - e0) / np.maximum(np.asarray(e1, float) - e0, 1e-12), 0.0, 1.0)
+    return t * t * t * (t * (t * 6 - 15) + 10)
+
+
+def key_seed(seed: int, *keys: object) -> int:
+    """Stable 64-bit integer from a seed and any repr-able keys (platform independent)."""
+    text = repr((int(seed),) + tuple(keys)).encode()
+    return int.from_bytes(hashlib.blake2b(text, digest_size=8).digest(), "little")
+
+
+def rng(seed: int, *keys: object) -> np.random.Generator:
+    """Independent generator per (seed, key). Use a new key per geometric part."""
+    return np.random.Generator(np.random.PCG64(key_seed(seed, *keys)))
+
+
+def _mix32(x: np.ndarray) -> np.ndarray:
+    # lowbias32 integer hash (public domain, C. Wellons)
+    x = x.astype(np.uint32)
+    x ^= x >> np.uint32(16)
+    x *= np.uint32(0x7FEB352D)
+    x ^= x >> np.uint32(15)
+    x *= np.uint32(0x846CA68B)
+    x ^= x >> np.uint32(16)
+    return x
+
+
+def hash01(ix: np.ndarray, iy: np.ndarray, seed: int = 0) -> np.ndarray:
+    """Fixed per-cell noise in [0, 1). Same cell -> same value every frame (no flicker)."""
+    s = np.uint32(key_seed(seed, "hash01") & 0xFFFFFFFF)
+    with np.errstate(over="ignore"):
+        h = _mix32(np.asarray(ix, np.uint32) * np.uint32(0x9E3779B1) ^ s)
+        h = _mix32(h ^ (np.asarray(iy, np.uint32) * np.uint32(0x85EBCA77)))
+    return (h >> np.uint32(8)).astype(np.float32) / np.float32(1 << 24)
+
+
+# ---- strokes -> characters: a bold head, a body of - \ | / along the flight, a thin dark end
+GLYPHS = " .':,-\\|/~=_+xo*%&#@█kimsena"
+IDX = {g: i for i, g in enumerate(GLYPHS)}
+_LINES = np.array([IDX[c] for c in "-\\|/"])
+STEPS = 9                                    # brightness steps of a stroke
+HUES = {
+    "gold": ((0.34, 0.115, 0.008), (1.25, 0.62, 0.09), (1.9, 1.62, 1.12)),
+    "amber": ((0.30, 0.085, 0.005), (1.10, 0.43, 0.035), (1.7, 1.20, 0.55)),
+    "white": ((0.36, 0.135, 0.015), (1.60, 0.98, 0.32), (2.0, 1.85, 1.55)),
+    "red": ((0.34, 0.018, 0.010), (1.65, 0.13, 0.060), (2.0, 1.30, 0.95)),
+    "ruby": ((0.42, 0.012, 0.006), (2.60, 0.15, 0.050), (2.6, 1.25, 0.80)),       # red that survives 4:2:0 video
+    "violet": ((0.085, 0.050, 0.36), (0.52, 0.34, 1.75), (1.45, 1.40, 2.0)),
+}
+BOLD = {"ruby"}                              # hues drawn with heavy glyphs instead of thin lines
+LOW = 0.13                                   # a stroke darker than this share of its own light is gone
+class Sky:
+    """Per cell: brightness of the winning stroke, its glyph and its ink colour."""
+
+    def __init__(self):
+        shape = (ROWS, COLS)
+        self.b = np.zeros(shape)
+        self.glyph = np.zeros(shape, np.int64)
+        self.fg = np.zeros(shape + (3,))
+
+    @staticmethod
+    def cell(x, y):
+        """Row, column of a place in picture widths."""
+        return np.floor(y / RATIO * ROWS).astype(np.int64), np.floor(x * COLS).astype(np.int64)
+
+    def put(self, r, c, b, glyph, fg):
+        """Write strokes; the brighter one keeps a shared cell."""
+        ok = (r >= 0) & (r < ROWS) & (c >= 0) & (c < COLS) & (glyph > 0)
+        r, c, b, glyph, fg = r[ok], c[ok], b[ok], glyph[ok], fg[ok]
+        order = np.argsort(b, kind="stable")
+        flat = (r * COLS + c)[order]
+        last = len(flat) - 1 - np.unique(flat[::-1], return_index=True)[1]
+        pick = order[last]
+        pick = pick[b[pick] > self.b[r[pick], c[pick]]]
+        self.b[r[pick], c[pick]] = b[pick]
+        self.glyph[r[pick], c[pick]] = glyph[pick]
+        self.fg[r[pick], c[pick]] = fg[pick]
+
+    def dim(self, keep, cool: bool = False):
+        """Multiply the picture by keep (rows, cols) 0..1 and redraw the glyphs that got too dark. cool: white
+        strokes turn gold on the way down (half-dark white is grey)."""
+        self.b *= keep
+        if cool:
+            self.fg *= np.stack([np.ones_like(keep), 0.45 + 0.55 * keep, 0.08 + 0.92 * keep], -1)
+        self.fg *= (0.25 + 0.75 * keep)[..., None]
+        self.glyph[self.b < 0.03] = 0
+        thin = (self.b < 0.10) & (self.glyph > 0)
+        self.glyph[thin] = IDX["."]
+
+
+def ink(hue: str, b, heat):
+    """Colour of a stroke of brightness b (stepped): dark end -> own colour -> hot."""
+    dark, own, hot = (np.array(c) for c in HUES[hue])
+    q = np.ceil(np.clip(b, 0, 1) * STEPS)[..., None] / STEPS
+    col = np.where(q < 0.5, dark + (own - dark) * (q / 0.5), own * (0.7 + 0.6 * q))
+    h = np.asarray(heat)[..., None] * np.clip(q * 1.6 - 0.3, 0, 1)
+    return col + (hot - col) * h
+
+
+def stroke_glyph(b, dx, dy, head):
+    """Head: @ * o + as it cools. Body: - \\ | / along the flight, then : ' . at the thin end."""
+    body = _LINES[np.digitize(np.degrees(np.arctan2(dy, dx)) % 180, (22.5, 67.5, 112.5, 157.5)) % 4]
+    body = np.where(b < 0.17, np.where(np.abs(dy) > np.abs(dx), IDX["'"], IDX[":"]), body)
+    body = np.where(b < 0.085, IDX["."], body)
+    top = np.select([b > 0.62, b > 0.36, b > 0.20, b > 0.10], [IDX["@"], IDX["*"], IDX["o"], IDX["+"]], IDX["."])
+    return np.where(b < 0.03, 0, np.where(head, top, body))
+
+
+def bold_glyph(b, dx, dy, head):
+    """Heavy strokes: @ # % for the first half behind the head, then the thin direction glyphs (rays stay apart)."""
+    g = stroke_glyph(b, dx, dy, head)
+    heavy = np.select([b > 0.48, b > 0.30], [IDX["#"], IDX["%"]], g)
+    return np.where(head | (b < 0.03), g, heavy)
+
+
+def draw(sky: Sky, s: dict | None, centre=(0.0, 0.0), hue: str = "gold"):
+    """Paint samples with their centre at picture shares `centre`."""
+    if s is None:
+        return sky
+    r, c = sky.cell(centre[0] + s["x"].ravel(), centre[1] * RATIO + s["y"].ravel())
+    b, head = s["b"].ravel(), s["head"].ravel()
+    heat = s["heat"].ravel()
+    if hue == "white":                                                          # white heads on gold tails, no beige
+        heat = np.maximum(heat, np.where(head, 0.95, np.clip(b * 1.7 - 0.55, 0, 0.8)))
+    if "dim" in s:                                                              # white cools to gold, never to grey
+        heat = heat * np.clip(np.asarray(s["dim"]).ravel() * 1.3 - 0.3, 0, 1)
+    glyphs = bold_glyph if hue in BOLD else stroke_glyph
+    g = glyphs(np.asarray(s.get("shape", s["b"])).ravel(), s["dx"].ravel(), s["dy"].ravel(), head)
+    fg = ink(hue, b, heat)
+    if "dim" not in s:
+        g = np.where(b < 0.012, 0, g)
+    else:                                                                       # the stroke goes dark as a whole
+        dim = np.asarray(s["dim"]).ravel()
+        fg, g = fg * np.clip(dim * 1.6, 0, 1)[:, None], np.where(dim < LOW, 0, g)
+    sky.put(r, c, b + 0.25 * head * (b > 0.1), g, fg)
+    return sky
+
+
+# ---- the sparks of one shell, from a formula
+GOLDEN = np.pi * (3.0 - np.sqrt(5.0))
+@dataclass(frozen=True)
+class Shell:
+    t0: float                 # second it bursts (may be negative: already open at 0 s)
+    cx: float                 # centre, picture shares
+    cy: float
+    radius: float             # picture widths the sparks travel in the end
+    n: int = 110              # sparks
+    hue: str = "gold"
+    drag: float = 3.2         # 1/s: large = opens fast, then hangs
+    gravity: float = 0.10     # picture widths / s^2
+    life: float = 1.9         # seconds until the last glow
+    tail: float = 0.40        # seconds of path that still glow behind the head at the burst ...
+    linger: float = 0.60      # ... + this x age: a spark that has almost stopped still drags a stroke, not a dot
+    level: float = 1.0        # brightness of the whole shell
+    head: float = 1.0         # brightness of the heads against the tails (0: a strand without a head)
+    glitter: float = 0.0      # 0..1: uneven glow along the tail (fixed to the path, it does not flicker)
+    up: float = 0.0           # 0..1: how much the directions lean upward (willow umbrella)
+    seed: int = 1
+    crisp: bool = False       # a dying spark darkens as a whole stroke instead of breaking into dots
+    flash: float = 0.0        # 0..1: white heat of the first tenth of a second
+    form: str = "ball"        # "ball" all directions, "ring" one circle round an empty middle, "aimed" see aim
+    tilt: float = 0.0         # ring: radians its plane leans away from the viewer (0 = a full circle on screen)
+    turn: float = 0.0         # ring: radians it is turned on screen
+    drift: tuple = (0.0, 0.0) # picture widths the whole shell is still carried by the speed it was born with
+    aim: tuple = ()           # aimed: (dx, dy) of every spark, x radius
+
+
+def travel(tau, k):
+    """Share of the final radius reached at age tau."""
+    return 1.0 - np.exp(-k * np.maximum(tau, 0.0))
+
+
+def sag(tau, k, g):
+    """How far gravity has pulled a spark down at age tau (with the same drag)."""
+    tau = np.maximum(tau, 0.0)
+    return g / k * (tau - travel(tau, k) / k)
+
+
+def sphere(n: int, seed: int = 0, jitter: float = 0.35) -> np.ndarray:
+    """(n, 3) unit directions spread evenly over a sphere (golden-angle spiral, shaken a little, turned)."""
+    r = rng(seed, "sphere")
+    i = np.arange(n)
+    y = 1 - 2 * (i + 0.5) / n + jitter * r.uniform(-1, 1, n) / n
+    a = i * GOLDEN + jitter * r.uniform(-1, 1, n) * np.sqrt(4 * np.pi / n) + r.uniform(0, 2 * np.pi)
+    q = np.sqrt(np.clip(1 - y * y, 0, 1))
+    d = np.stack([q * np.cos(a), y, q * np.sin(a)], -1)
+    tilt = r.uniform(0.3, 1.2)                                   # the spiral's pole never points at the viewer
+    c, s = np.cos(tilt), np.sin(tilt)
+    return d @ np.array([[c, s, 0], [-s, c, 0], [0, 0, 1.0]])
+
+
+def circle(n: int, seed: int = 0, tilt: float = 0.0, turn: float = 0.0, jitter: float = 0.25) -> np.ndarray:
+    """(n, 3) unit directions evenly round one circle: faces the viewer, leaned back by tilt, turned by turn."""
+    a = 2 * np.pi * (np.arange(n) + 0.5 * jitter * rng(seed, "circle").uniform(-1, 1, n)) / n
+    x, y, z = np.cos(a), np.sin(a) * np.cos(tilt), np.sin(a) * np.sin(tilt)
+    c, s = np.cos(turn), np.sin(turn)
+    return np.stack([c * x - s * y, s * x + c * y, z], -1)
+
+
+def launch(shell: Shell) -> np.ndarray:
+    """(n, 3) launch directions x relative speed of a shell's sparks."""
+    if shell.form == "aimed":
+        return np.array([(x, y, 0.0) for x, y in shell.aim])
+    if shell.form == "ring":
+        d = circle(shell.n, shell.seed, shell.tilt, shell.turn)
+        return d * (1 + 0.02 * rng(shell.seed, "speed").uniform(-1, 1, shell.n))[:, None]
+    d = sphere(shell.n, shell.seed)
+    if shell.up:
+        d[:, 1] -= shell.up
+        d /= np.linalg.norm(d, axis=1, keepdims=True)
+    return d * (1 + 0.07 * rng(shell.seed, "speed").uniform(-1, 1, shell.n))[:, None]
+
+
+def position(shell: Shell, tau, v=None):
+    """Places of all sparks at ages tau ((n,) or (n, m)): x, y (picture widths from the centre, on screen), near."""
+    v = launch(shell) if v is None else v
+    tau = np.asarray(tau, float)
+    v = v.reshape(v.shape[:1] + (1,) * (tau.ndim - 1) + (3,))
+    d = shell.radius * travel(tau, shell.drag)
+    x, y, z = v[..., 0] * d, v[..., 1] * d + sag(tau, shell.drag, shell.gravity), v[..., 2] * d
+    p = 1.0 / (1.0 + z / (4.5 * shell.radius))
+    near = np.clip(0.5 - 0.5 * z / shell.radius, 0, 1)
+    if shell.form != "ball":                                                     # one line: no far side to darken
+        near = np.clip(0.85 - 0.15 * z / shell.radius, 0, 1)
+    if shell.drift != (0.0, 0.0):
+        far = travel(tau, shell.drag)
+        return x * p + shell.drift[0] * far, y * p + shell.drift[1] * far, near
+    return x * p, y * p, near
+
+
+def glow(shell: Shell, tau):
+    """(n,) brightness of each spark at the shell's age tau: full, then a slow dim to 0 (never a cut)."""
+    uneven = 0.04 if shell.form != "ball" else 0.30                              # a hoop goes out as one line
+    end = shell.life * (1 - uneven * rng(shell.seed, "life").random(shell.n))
+    return (1 - smoothstep(0.42, 1.0, tau / end)) * (tau > 0)
+
+
+def tails(shell: Shell, t: float, m: int = 2 * COLS) -> dict | None:
+    """m samples along every live spark's tail, head first: x, y (picture widths, screen), dx, dy (direction of
+    flight), b (brightness), heat (0 its own colour .. 1 white hot), head (bool), shape
+    (brightness for the choice of glyph: it falls later than b, so a dying spark is a dark stroke). None when the shell is dark. m >= cells the longest tail crosses."""
+    tau = t - shell.t0
+    if not 0 < tau < shell.life:
+        return None
+    s = np.linspace(0, 1, m)
+    age = np.maximum(tau - s * min(shell.tail + shell.linger * tau, tau), 0.0)                    # (m,) the age at which it was there
+    x, y, near = position(shell, np.broadcast_to(age, (shell.n, m)))
+    dx, dy = -np.gradient(x, axis=1), -np.gradient(y, axis=1)
+    fade = glow(shell, tau)[:, None]
+    b = (1 - s) ** 1.15 * (0.34 + 0.66 * near)                               # far side of the ball darker
+    line = b
+    if shell.glitter:
+        tick = np.floor(age * 26).astype(np.int64)
+        b = b * (1 - shell.glitter + 1.5 * shell.glitter * hash01(np.arange(shell.n)[:, None], tick[None], shell.seed))
+    reach = np.hypot(x - x[:, :1], y - y[:, :1])
+    head = reach < 0.0075
+    young = 1 - smoothstep(0.05, 0.55, tau / shell.life)
+    heat = np.clip(young * 0.75 + 0.35 * head, 0, 1) * np.clip(1 - s * 1.6, 0, 1)
+    if shell.flash:
+        hot = shell.flash * np.exp(-(tau / 0.085) ** 2)
+        b, heat = b + (1 - b) * hot * (1 - s), np.clip(heat + hot, 0, 1)
+    b = np.where(head, b * shell.head, b * 0.80) * shell.level
+    if shell.crisp:                                                          # glyphs keep the shape of the young
+        line = np.where(head, line * shell.head, line * 0.85)                # stroke, only the ink goes dark
+        return {"x": x, "y": y, "dx": dx, "dy": dy, "b": b * fade, "heat": np.broadcast_to(heat * fade, x.shape),
+                "head": head & (shell.head > 0), "shape": line, "dim": np.broadcast_to(fade, x.shape)}
+    shape, b = b * fade ** 0.35, b * fade                                    # it darkens before it breaks into dots
+    return {"x": x, "y": y, "dx": dx, "dy": dy, "b": b, "heat": np.broadcast_to(heat, x.shape),
+            "head": head & (shell.head > 0), "shape": shape}
+
+
+# ---- the first shell: open at once, long strokes
+@dataclass(frozen=True)
+class Snap:
+    quick: float = 0.80       # share of the radius that is thrown open ...
+    fast: float = 16.0        # ... at this rate, 1/s
+    slow: float = 3.0         # the rest follows at this one
+    hollow: float = 0.55      # how far from the middle the strokes end when the shell is old, share of their length
+    clears: float = 1.6       # second at which they have let go of the middle that far
+    body: float = 0.70        # power of the light along a stroke: small = bright to its end
+
+
+def opened(tau, how: Snap = Snap()):
+    """Share of the final radius reached at age tau."""
+    tau = np.maximum(tau, 0.0)
+    return how.quick * (1 - np.exp(-how.fast * tau)) + (1 - how.quick) * (1 - np.exp(-how.slow * tau))
+
+
+def petals(long: int, short: int, seed: int = 0, uneven: float = 0.24, inner: tuple = (0.40, 0.70)) -> tuple:
+    """Aim for Shell(form="aimed"): `long` strokes at even angles, every other one up to `uneven` shorter than the
+    radius, and `short` ones between them: the middle is full, the dark between the strokes stays and the edge is
+    ragged (a ball of sparks this large is a flat disc, strokes of one length are a parasol)."""
+    out = []
+    for n, at in ((long, 0), (short, 1)):
+        i = np.arange(n)
+        a = 2 * np.pi * (i + 0.5 * at + 0.45 * (hash01(i, np.full(n, at), seed) - 0.5)) / max(n, 1)
+        h = hash01(i, np.full(n, 2 + at), seed)
+        r = inner[0] + (inner[1] - inner[0]) * h if at else 1 - np.where(i % 2, uneven * (0.5 + 0.5 * h), 0.05 * h)
+        out += zip((r * np.cos(a)).tolist(), (r * np.sin(a)).tolist())
+    return tuple(out)
+
+
+def strokes(shell: Shell, t: float, how: Snap = Snap()) -> dict | None:
+    """Samples for draw, head first."""
+    tau = t - shell.t0
+    if not 0 < tau < shell.life:
+        return None
+    s, v = np.linspace(0, 1, 2 * COLS)[None], launch(shell)
+    far = float(opened(tau, how))
+    d = far * (1 - s * (1 - how.hollow * float(smoothstep(0.12, how.clears, tau))))        # share of the radius
+    x, y, z = (shell.radius * v[:, k:k + 1] * d for k in range(3))
+    p = 1.0 / (1.0 + z / (4.5 * shell.radius))
+    x, y = x * p, y * p + sag(tau, shell.drag, shell.gravity) * (d / far) ** 2                   # the strokes droop
+    near = np.clip(0.5 - 0.5 * z / shell.radius, 0, 1) if shell.form == "ball" else np.full(x.shape, 0.85)
+    fade = np.broadcast_to(glow(shell, tau)[:, None], x.shape)
+    line = (1 - 0.92 * s) ** how.body * (0.34 + 0.66 * near)
+    head = np.hypot(x - x[:, :1], y - y[:, :1]) < 0.0075
+    young = 1 - float(smoothstep(0.05, 0.55, tau / shell.life))
+    heat, b = np.clip(young * 0.75 + 0.35 * head, 0, 1) * np.clip(1 - 1.6 * s, 0, 1), line
+    hot = shell.flash * float(np.exp(-(tau / 0.085) ** 2))
+    b, heat = b + (1 - b) * hot * (1 - s), np.clip(heat + hot * (1 - 0.6 * s), 0, 1)
+    b = np.where(head, b * shell.head, 0.85 * b) * shell.level * fade
+    return {"x": x, "y": y, "dx": -np.gradient(x, axis=1), "dy": -np.gradient(y, axis=1), "b": b, "heat": heat * fade,
+            "head": head & (shell.head > 0), "shape": np.where(head, line * shell.head, 0.9 * line), "dim": fade}
+
+
+def room(discs, soft: float = 0.03) -> np.ndarray:
+    """(ROWS, COLS) mask for spare: 0 inside every disc (x, y in picture shares, radius in picture widths), 1 from
+    `soft` outside it. The large shell leaves the places where the next ones open, so no two are drawn through each
+    other."""
+    x, y = (np.arange(COLS) + 0.5) / COLS, (np.arange(ROWS)[:, None] + 0.5) / ROWS * RATIO
+    keep = np.ones((ROWS, COLS))
+    for cx, cy, r in discs:
+        if r > 0:
+            keep = np.minimum(keep, smoothstep(r, r + soft, np.hypot(x - cx, y - cy * RATIO)))
+    return keep
+
+
+# ---- how a shell ends: every spark cools by itself, some fall
+@dataclass(frozen=True)
+class Cool:
+    start: float              # second the first sparks begin to cool
+    dark: float               # second the last one is out
+    spread: float = 0.45      # share of that time by which the sparks differ
+    share: float = 0.22       # of the sparks fall as embers ...
+    life: float = 0.42        # ... for about this long
+
+
+def _starts(c: Cool, n: int, seed: int) -> np.ndarray:
+    return c.start + c.spread * (c.dark - c.start) * hash01(np.arange(n), np.full(n, 5), seed + 300)
+
+
+def cool(q: dict | None, c: Cool, seed: int, t: float, soft: float = 0.8) -> dict | None:
+    """The samples of tails with the light each stroke has left: a dark front runs from the head to the end,
+    and what is behind it glows a little longer than it would have."""
+    if q is None or t <= c.start:
+        return q
+    n, m = q["b"].shape
+    if t >= c.dark:
+        return None
+    p = np.clip((t - _starts(c, n, seed)) / ((1 - c.spread) * (c.dark - c.start)), 0, 1)[:, None]
+    s = np.linspace(0, 1, m)[None]
+    keep = 1 - smoothstep(0, 1, (p * (1 + soft) - s) / soft)
+    end = 1 + 1.2 * p * s                                                        # the end was thin: it takes over
+    return {**q, "b": np.minimum(q["b"] * keep * end, 1.0), "heat": q["heat"] * keep * (1 - p),
+            "shape": np.minimum(q.get("shape", q["b"]) * end, 1.0),
+            "dim": np.broadcast_to(q.get("dim", 1.0), (n, m)) * keep}
+
+
+def falling(shell: Shell, c: Cool, t: float, m: int = 20, speed: float = 0.42) -> dict | None:
+    """Embers of the shell (samples round its centre): they leave the strokes where these cool and sink, slowed by the
+    air to `speed` picture widths a second. Short strokes, never dots; each goes out at its own height."""
+    n = shell.n
+    i = np.arange(n)
+    h, h2, h3 = (hash01(i, np.full(n, k), shell.seed + 310) for k in range(3))
+    born = _starts(c, n, shell.seed) + 0.04
+    life = c.life * (0.65 + 0.55 * h2)
+    on = (h < c.share) & (t > born) & (t < born + life)
+    if not on.any():
+        return None
+    x0, y0, _ = position(shell, (born - shell.t0)[:, None] * np.ones((1, 2)))
+    x0, y0 = x0[on][:, :1], y0[on][:, :1]
+    v = launch(shell)[on][:, :1]
+    age, s = (t - born)[on][:, None], np.linspace(0, 1, m)[None]
+    a = np.maximum(age - s * 0.13, 0)
+    k, down = 7.0, speed * (0.7 + 0.6 * h3[on][:, None])
+    x = x0 + 0.03 * v * (1 - np.exp(-3 * a))
+    y = y0 + down * (a - (1 - np.exp(-k * a)) / k)
+    p = age / life[on][:, None]
+    line = np.broadcast_to(1 - 0.6 * s, x.shape)
+    dim = np.broadcast_to((1 - smoothstep(0.35, 1.0, p)) * smoothstep(0, 0.12, p), x.shape)
+    return {"x": x, "y": y, "dx": np.zeros_like(x), "dy": np.ones_like(x), "b": 0.52 * line * dim,
+            "heat": np.zeros_like(x), "head": np.zeros(x.shape, bool), "shape": 0.6 * line, "dim": dim}
+
+
+# ---- letters made of cells
+@dataclass(frozen=True)
+class Layout:
+    """The letter cells: row, column, on the outline?, direction away from the letter, line number."""
+    r: np.ndarray
+    c: np.ndarray
+    rim: np.ndarray
+    out: np.ndarray
+    line: np.ndarray
+    boxes: tuple              # per line (row0, row1, col0, col1)
+
+
+# 11 rows high; add your own letters here
+_ART = {
+    "H": ("##...##",) * 4 + ("#######",) * 2 + ("##...##",) * 5,
+    "A": ("..###..", ".#####.", ".##.##.") + ("##...##",) * 3 + ("#######",) * 2 + ("##...##",) * 3,
+    "P": ("######.", "#######") + ("##...##",) * 3 + ("#######", "######.") + ("##.....",) * 4,
+    "Y": ("##....##", "##....##", ".##..##.", ".##..##.", "..####..", "..####..") + ("...##...",) * 5,
+    "N": ("##...##", "###..##", "###..##", "####.##", "####.##", "##.####", "##.####", "##..###", "##..###",
+          "##...##", "##...##"),
+    "E": ("######",) * 2 + ("##....",) * 2 + ("#####.",) * 2 + ("##....",) * 3 + ("######",) * 2,
+    "W": ("##......##",) * 3 + ("##..##..##",) * 6 + (".########.", "..##..##.."),
+    "R": ("######.", "#######") + ("##...##",) * 3 + ("#######", "######.", "##.##..", "##..##.", "##..##.",
+                                                     "##...##"),
+}
+
+# one # is one cell, draw what you like
+COUNT = (
+    ("..#################################..",
+     "..#################################..",
+     "..#################################..",
+     "..#################################..",
+     "..#################################..",
+     ".................###############.....",
+     "..............###############........",
+     "...........################..........",
+     "..........###################........",
+     "..........######################.....",
+     "..........########################...",
+     "..........##########################.",
+     "......................##############.",
+     ".......................##############",
+     ".......................##############",
+     "#############..........##############",
+     "##############........##############.",
+     "####################################.",
+     ".##################################..",
+     "...##############################....",
+     "......#########################......",
+     "...........##############............"),
+    (".............##########.............",
+     ".......######################.......",
+     "....############################....",
+     "..################################..",
+     ".##################################.",
+     "###############.....################",
+     "#############.........##############",
+     "#############.........##############",
+     "......................##############",
+     "....................###############.",
+     "..................################..",
+     "...............#################....",
+     ".............#################......",
+     "..........##################........",
+     "........#################...........",
+     ".....##################.............",
+     "...#################................",
+     ".###################################",
+     "####################################",
+     "####################################",
+     "####################################",
+     ".###################################"),
+    ("............#############...........",
+     ".........#################..........",
+     ".....#####################..........",
+     "..########################..........",
+     "##########################..........",
+     "##########################..........",
+     "############.#############..........",
+     "#########....#############..........",
+     "#####........#############..........",
+     ".............#############..........",
+     ".............#############..........",
+     ".............#############..........",
+     ".............#############..........",
+     ".............#############..........",
+     ".............#############..........",
+     ".............#############..........",
+     ".............#############..........",
+     "####################################",
+     "####################################",
+     "####################################",
+     "####################################",
+     "####################################"),
+)
+YEAR = (
+    "###########..........................................########...",
+    "#############.......................................##########..",
+    "#####...######.....................................#####..#####.",
+    "#####....#####.....................................#####...####.",
+    "#####....#####.....#########.........#########.....#####........",
+    "#####...######...#############.....#############..############..",
+    "#############...#####.....#####...#####.....#####.############..",
+    "###########.....#####.....#####...#####.....#####..#####........",
+    "#####.#####.....###############...###############..#####........",
+    "#####..#####....###############...###############..#####........",
+    "#####...#####...#####.............#####............#####........",
+    "#####....#####..#####.............#####............#####........",
+    "#####....#####...#####.....####....#####.....####..#####........",
+    "#####.....#####..##############....##############..#####........",
+    "#####.....#####...############......############...#####........",
+    "#####......#####....########..........########.....#####........",
+)
+
+
+def art(ch: str, wide: int = 0) -> np.ndarray:
+    """(11, w) bool. wide: extra cells on every upright stroke (HAPPY has room for thicker stems)."""
+    a = np.array([[c == "#" for c in row] for row in _ART[ch]])
+    for _ in range(wide):
+        a = np.pad(a, ((0, 0), (0, 1)))
+        a = a | np.roll(a, 1, axis=1)
+    return a
+
+
+def layout(page: np.ndarray) -> Layout:
+    """(ROWS, COLS) bool -> one line of letters."""
+    on = np.pad(page, 1)
+    inner = on[1:-1, :-2] & on[1:-1, 2:] & on[:-2, 1:-1] & on[2:, 1:-1]
+    gy, gx = np.gradient(page.astype(float))
+    r, c = np.nonzero(page)
+    out = -np.stack([gx[r, c] * COLS, gy[r, c] * ROWS / RATIO], -1)
+    out /= np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-9)
+    return Layout(r, c, ~inner[r, c], out, np.zeros(len(r), int), ((int(r.min()), int(r.max()) + 1, int(c.min()), int(c.max()) + 1),))
+
+
+def stencil(rows: tuple, r0: int, c0: int) -> Layout:
+    """A picture made of # with its top left corner at cell (r0, c0)."""
+    page = np.zeros((ROWS, COLS), bool)
+    for k, row in enumerate(rows):
+        page[r0 + k, c0:c0 + len(row)] = [ch == "#" for ch in row]
+    return layout(page)
+
+
+def cell_line(text: str, cy: float, gap: int, space: int, wide: int = 0) -> Layout:
+    """One centred line: gap = empty cells between letters, space = between words, wide = thicker uprights."""
+    parts, x = [], 0
+    for ch in text:
+        if ch == " ":
+            x += space - gap
+            continue
+        a = art(ch, wide)
+        parts.append((x, a))
+        x += a.shape[1] + gap
+    page = np.zeros((ROWS, COLS), bool)
+    c0, r0 = round(0.5 * COLS - (x - gap) / 2), round(cy * ROWS - 5.5)
+    for x, a in parts:
+        page[r0:r0 + a.shape[0], c0 + x:c0 + x + a.shape[1]] |= a
+    return layout(page)
+
+
+def join(*lines: Layout) -> Layout:
+    pick = lambda name: np.concatenate([getattr(L, name) for L in lines])           # noqa: E731
+    return Layout(pick("r"), pick("c"), pick("rim"), pick("out"), np.concatenate([L.line + k for k, L in enumerate(lines)]),
+                  sum((L.boxes for L in lines), ()))
+
+
+def centres(L: Layout) -> np.ndarray:
+    """(n, 2) cell centres in picture widths."""
+    return np.stack([(L.c + 0.5) / COLS, (L.r + 0.5) / ROWS * RATIO], -1)
+
+
+def keep_clear(L: Layout, pad: float = 2.0, soft: float = 5.0) -> np.ndarray:
+    """(rows, cols) 0 on and right around the words, 1 a few cells away (distance to each line's box)."""
+    asp = RATIO / ROWS * COLS
+    r, c = np.arange(ROWS)[:, None] + 0.5, np.arange(COLS)[None] + 0.5
+    d = np.full((ROWS, COLS), np.inf)
+    for r0, r1, c0, c1 in L.boxes:
+        dy = np.maximum(np.maximum(r0 - r, r - r1), 0) * asp
+        dx = np.maximum(np.maximum(c0 - c, c - c1), 0)
+        d = np.minimum(d, np.hypot(dx, dy))
+    return smoothstep(pad, pad + soft, d)
+
+
+def paint_letters(sky: Sky, L: Layout, since: np.ndarray, t: float, level=1.0, flash=1.0):
+    """The letters are bright sparks (@ # %), a few gold ones inside the stroke. A cell flashes as its spark lands, then glows with a slow shimmer.
+    since: seconds it has been lit (negative: not yet)."""
+    h = hash01(L.r, L.c, 3)
+    flash = flash * np.exp(-np.maximum(since, 0) / 0.12)
+    shimmer = 1 + 0.10 * np.sin(2 * np.pi * (0.45 * t + 7 * h))
+    b = np.clip((0.80 + 0.20 * h) * shimmer + 0.3 * flash, 0, 1) * level
+    g, gold = np.where(h < 0.60, IDX["@"], np.where(h < 0.85, IDX["#"], IDX["%"])), ~L.rim & (h > 0.80)
+    fg = np.where(gold[:, None], ink("gold", b, 0.45 + 0.4 * flash), ink("white", b, 0.70 + 0 * h))
+    on = (since >= 0) & (b > 0.03)
+    sky.put(L.r[on], L.c[on], (2.0 + b)[on], g[on], fg[on])                     # letters win every shared cell
+
+
+def fringe(L: Layout, since: np.ndarray, t: float, share: float = 0.30, length: float = 0.035, seed: int = 0,
+           m: int = 10, level=1.0) -> dict | None:
+    """Short tails that leave some outline cells: the letters are still burning. Each one flies out, fades and
+    starts again on its own clock, over the first line and under the last one."""
+    h, h2 = hash01(L.c, L.r, seed + 11), hash01(L.r, L.c, seed + 12)
+    box = np.array(L.boxes)[L.line] 
+    edge = ((L.line == 0) & (L.r <= box[:, 0])) | ((L.line == L.line.max()) & (L.r >= box[:, 1] - 1))
+    pick = L.rim & edge & (h < share) & (since > 0)
+    if not pick.any():
+        return None
+    p, o = centres(L)[pick], L.out[pick]
+    u = np.mod(t * (0.8 + 0.5 * h2[pick]) + 9 * h2[pick], 1.0)[:, None]
+    far = length * (0.5 + h2[pick][:, None]) * (1 - (1 - u) ** 2)
+    s = np.linspace(0, 1, m)[None]
+    d = far * (1 - 0.8 * s)
+    x, y = p[:, :1] + o[:, :1] * (d + 0.006), p[:, 1:] + o[:, 1:] * (d + 0.006) + 0.012 * u * u
+    b = (1 - 0.7 * s) * 0.62 * (1 - u) ** 0.8 * np.broadcast_to(level, L.r.shape)[pick][:, None]
+    return {"x": x, "y": y, "dx": np.broadcast_to(o[:, :1], x.shape), "dy": np.broadcast_to(o[:, 1:], x.shape),
+            "b": b, "heat": 0 * b, "head": np.zeros(b.shape, bool)}
+
+
+# ---- the sparks of the biggest shell turn round and become the words
+@dataclass(frozen=True)
+class Plan:
+    shells: tuple
+    ray: np.ndarray           # (tiles, 2) shell number, spark number
+    goal: np.ndarray          # (tiles, 2) where it lands, picture widths
+    t0: np.ndarray            # (tiles,) leaves / lands, seconds
+    t1: np.ndarray
+    lag: np.ndarray           # (tiles,) seconds behind the spark's head (two tiles on one spark)
+    cell_t: np.ndarray        # (cells,) second each letter cell lights up
+    go: float
+
+
+def plan(shells: tuple, L: Layout, go: tuple, arrive: tuple, spread: float, tile=(3, 2),
+         sweep: float = 0.6, seed: int = 0) -> Plan:
+    """go / arrive: one second per line. sweep: 0 the tiles of a line land in random order, 1 left to right."""
+    box = np.array(L.boxes)[L.line]
+    key = L.line * 10_000_000 + (L.r - box[:, 0]) // tile[1] * 1000 + (L.c - box[:, 2]) // tile[0]
+    _, first, inv = np.unique(key, return_index=True, return_inverse=True)
+    n = np.bincount(inv).astype(float)
+    mid = centres(L)
+    goal = np.stack([np.bincount(inv, mid[:, k]) / n for k in (0, 1)], -1)
+    line = L.line[first]
+
+    who = np.concatenate([np.stack([np.full(s.n, k), np.arange(s.n)], -1) for k, s in enumerate(shells)])
+    at = np.concatenate([np.stack(position(s, np.full(s.n, go[0] - s.t0))[:2], -1) + [s.cx, s.cy * RATIO] for s in shells])
+    by_y = np.argsort(at[:, 1], kind="stable")
+    lines = len(L.boxes)
+    need = np.bincount(line, minlength=lines)
+    cut = np.round(np.concatenate([[0], np.cumsum(need)]) / need.sum() * len(who)).astype(int)
+    ray, lag = np.zeros((len(goal), 2), int), np.zeros(len(goal))
+    u = np.zeros(len(goal))
+    for k in range(lines):
+        mine = by_y[cut[k]:cut[k + 1]]
+        mine = mine[np.argsort(at[mine, 0], kind="stable")]
+        tiles = np.nonzero(line == k)[0]
+        tiles = tiles[np.lexsort((goal[tiles, 1], goal[tiles, 0]))]
+        slot = np.arange(len(tiles)) * len(mine) // len(tiles)
+        ray[tiles] = who[mine[slot]]
+        lag[tiles] = 0.10 * (np.arange(len(tiles)) - np.searchsorted(slot, slot))
+        x = goal[tiles, 0]
+        across = (x - x.min()) / max(np.ptp(x), 1e-9)
+        u[tiles] = sweep * across + (1 - sweep) * hash01(tiles, np.full(len(tiles), k), seed)
+    t0 = np.array(go)[line] + u * spread
+    t1 = np.array(arrive)[line] - spread - 0.03 + u * spread
+    late = np.hypot(*(mid - goal[inv]).T)
+    cell_t = t1[inv] + 0.03 * np.minimum(late / 0.02, 1)
+    return Plan(shells, ray, goal, t0, t1, lag, cell_t, go[0])
+
+
+def ray_keep(p: Plan, t: float, fade: float = 0.14, dark: float = 0.30) -> list[np.ndarray]:
+    """Per shell (n,) 0..1: the stroke of a spark goes as it turns round; sparks without a tile go dark at once."""
+    out = []
+    for k, s in enumerate(p.shells):
+        keep = np.full(s.n, 1 - float(smoothstep(p.go, p.go + dark, t)))
+        mine = p.ray[:, 0] == k
+        leave = np.full(s.n, np.inf)
+        np.minimum.at(leave, p.ray[mine, 1], p.t0[mine])
+        has = np.isfinite(leave)
+        keep[has] = 1 - smoothstep(0, fade, t - leave[has])
+        out.append(keep)
+    return out
+
+
+def scaled(s: dict | None, keep: np.ndarray) -> dict | None:
+    """tails() with every spark's stroke darkened by keep (n,)."""
+    if s is None:
+        return None
+    k = np.asarray(keep)[:, None]
+    return {**s, "b": s["b"] * k, "dim": np.broadcast_to(s.get("dim", 1.0), s["b"].shape) * k}
+
+
+def flyers(p: Plan, t: float, m: int = 26, blur: float = 0.085) -> dict | None:
+    """The carriers on their way: a bold head and where it was during the last `blur` seconds."""
+    on = (t > p.t0) & (t < p.t1)
+    if not on.any():
+        return None
+    when = t - np.linspace(0, 1, m) * blur
+    x, y = np.zeros((on.sum(), m)), np.zeros((on.sum(), m))
+    ray, lag = p.ray[on], p.lag[on]
+    for k, s in enumerate(p.shells):
+        q = ray[:, 0] == k
+        if q.any():
+            px, py, _ = position(s, np.maximum(when[None] - s.t0 - lag[q][:, None], 0.02), launch(s)[ray[q, 1]])
+            x[q], y[q] = px + s.cx, py + s.cy * RATIO
+    w = smootherstep(p.t0[on][:, None], p.t1[on][:, None], when[None])
+    x, y = x + (p.goal[on, :1] - x) * w, y + (p.goal[on, 1:] - y) * w
+    s = np.linspace(0, 1, m)
+    b = (1 - s) ** 0.8 * (0.70 + 0.30 * w[:, :1])
+    head = np.hypot(x - x[:, :1], y - y[:, :1]) < 0.011
+    return {"x": x, "y": y, "dx": -np.gradient(x, axis=1), "dy": -np.gradient(y, axis=1), "b": b,
+            "heat": np.clip(0.10 + 0.90 * w[:, :1] ** 2, 0, 1) * (1 - 0.7 * s), "head": head,
+            "shape": np.where(head, 1.0, b)}
+
+
+# ---- the words fall into the river
+def leave_times(L: Layout, start: float, spread: float, step: float, seed: int = 0) -> np.ndarray:
+    """(cells,) second each cell lets go: the bottom line first, the lines above `step` later each."""
+    return start + step * (L.line.max() - L.line) + spread * hash01(L.c, L.r, seed + 31)
+
+
+def stays(leave: np.ndarray, t: float, fade: float = 0.13) -> np.ndarray:
+    """(cells,) level of the cell that is left behind: it steps down in its own colour, it is not cut."""
+    return 1 - smoothstep(0, fade, t - leave)
+
+
+def drops(L: Layout, leave: np.ndarray, t: float, floor: float, life: float = 0.46, g: float = 4.2,
+          share: float = 0.5, m: int = 14, blur: float = 0.06, seed: int = 0) -> dict | None:
+    """Samples for draw (centre (0, 0)): `share` of the cells as falling sparks. floor: water level in
+    picture widths, nothing is drawn under it."""
+    h, h2 = hash01(L.r, L.c, seed + 32), hash01(L.c, L.r, seed + 33)
+    age = t - leave
+    on = (h < share) & (age > 0) & (age < life)
+    if not on.any():
+        return None
+    p = centres(L)[on]
+    s = np.linspace(0, 1, m)
+    a = np.maximum(age[on][:, None] - s * blur, 0)
+    x = p[:, :1] + ((h2[on] - 0.5) * 0.10)[:, None] * a
+    y = p[:, 1:] + 0.5 * g * (0.8 + 0.4 * h2[on])[:, None] * a * a
+    q = age[on][:, None] / life
+    b = (1 - 0.8 * s) * (1 - smoothstep(0.45, 1.0, q)) * (y < floor)
+    return {"x": x, "y": y, "dx": -np.gradient(x, axis=1), "dy": -np.gradient(y, axis=1) + 1e-6, "b": 0.9 * b,
+            "heat": np.broadcast_to(np.clip(0.8 - 2.2 * q, 0, 1), b.shape), "head": np.broadcast_to(s < 0.12, b.shape),
+            "shape": np.broadcast_to(1 - 0.75 * s, b.shape) * (b > 0),
+            "dim": np.broadcast_to(1 - smoothstep(0.5, 1.0, q), b.shape)}
+
+
+# ---- a shell on its way up
+@dataclass(frozen=True)
+class Rocket:
+    lift: float               # second it leaves the water (negative: already climbing at 0 s)
+    burst: float              # second it reaches the top
+    x0: float                 # leaves at, picture shares
+    y0: float
+    x1: float                 # opens at
+    y1: float
+    width: float = 0.050      # head, picture widths
+    tail: float = 0.32        # length of the glowing tail, picture widths
+    power: float = 2.2
+    side: float = 1.3
+    sway: float = 0.0045      # picture widths
+    level: float = 1.0
+    hue: str = "gold"
+    loose: float = 150.0      # sparks shed per second
+    seed: int = 1
+    fall: float = 0.28        # seconds the tail needs to go dark after the burst
+    kick: float = 0.0         # share of the climb it makes at once, thrown out of the water (the rest: power)
+
+
+@lru_cache(maxsize=32)
+def path(k: Rocket):
+    """(u, x, y, arc) along the climb in picture widths."""
+    u = np.linspace(0, 1, 1201)
+    f = 1 - (1 - u) ** k.power
+    if k.kick:
+        f = (1 - k.kick) * f + k.kick * (1 - np.exp(-u / 0.06)) / (1 - np.exp(-1 / 0.06))
+    x = k.x0 + (k.x1 - k.x0) * u ** k.side
+    x = x + k.sway * np.sin(2 * np.pi * (1.6 * f + 0.13 * k.seed)) * np.sin(np.pi * f)
+    y = (k.y0 + (k.y1 - k.y0) * f) * RATIO
+    return u, x, y, np.concatenate([[0], np.cumsum(np.hypot(np.diff(x), np.diff(y)))])
+
+
+def rocket_head(k: Rocket, t: float) -> tuple[float, float]:
+    """Head (x, y), picture shares."""
+    u, x, y, _ = path(k)
+    w = np.clip((t - k.lift) / (k.burst - k.lift), 0, 1)
+    return float(np.interp(w, u, x)), float(np.interp(w, u, y)) / RATIO
+
+
+def comet(k: Rocket, t: float, level: float = 1.0, m: int = 160) -> list[dict]:
+    """Samples for draw (absolute picture widths, centre (0, 0)): tail and head, then the loose sparks."""
+    cell = 1 / COLS                                                             # lanes lie closer: no gaps
+    if not k.lift < t < k.burst + k.fall + 0.35:
+        return []
+    u, x, y, arc = path(k)
+    now = np.clip((t - k.lift) / (k.burst - k.lift), 0, 1)
+    top = float(np.interp(now, u, arc))
+    after = 1 - float(smoothstep(0, k.fall, t - k.burst))
+    out = []
+    if after > 0:
+        lanes = max(1, int(np.ceil(k.width / cell * 1.4)))
+        s = np.linspace(0, 1, m)                                                 # 0 head .. 1 end of the tail
+        at = np.maximum(top - s * k.tail, 0.0)
+        real = top - s * k.tail >= 0                                             # the tail starts at the water
+        px, py = np.interp(at, arc, x), np.interp(at, arc, y)
+        dx = np.interp(np.minimum(at + 4e-3, arc[-1]), arc, x) - np.interp(np.maximum(at - 4e-3, 0), arc, x)
+        dy = np.interp(np.minimum(at + 4e-3, arc[-1]), arc, y) - np.interp(np.maximum(at - 4e-3, 0), arc, y)
+        n = np.maximum(np.hypot(dx, dy), 1e-9)
+        j = np.linspace(-1, 1, lanes)[:, None] if lanes > 1 else np.zeros((1, 1))
+        half = 0.36 * k.width * (1 - s) ** 0.75
+        grain = hash01(np.floor(at / 0.012).astype(np.int64)[None], np.arange(lanes)[:, None], k.seed)
+        b = (1 - s) ** 0.85 * (1 - 0.40 * np.abs(j)) * (0.72 + 0.28 * grain) * real
+        hot = np.clip(1.05 - 4.2 * s, 0, 1) * (1 - 0.5 * np.abs(j))
+        full = lambda a: np.broadcast_to(a, (lanes, m))                           # noqa: E731
+        out.append({"x": px + dy / n * j * half, "y": py - dx / n * j * half, "dx": full(dx), "dy": full(dy),
+                    "b": b * k.level * level * after, "heat": hot, "head": full(s < 0.05),
+                    "shape": b, "dim": full(np.array(after))})
+        if t < k.burst + 1e-6:                                                   # the head: a ball of fire
+            q = np.arange(-1, 1.001, min(0.9 * cell / max(k.width, 1e-6), 0.5))
+            gx, gy = np.meshgrid(q, q)
+            r = np.hypot(gx, gy)
+            gx, gy, r = gx[r <= 1], gy[r <= 1], r[r <= 1]
+            hb = (1.0 - 0.25 * r) * k.level * level
+            z = np.zeros(gx.shape)
+            out.append({"x": px[0] + gx * k.width / 2, "y": py[0] + gy * k.width / 2, "dx": z, "dy": z - 1.0,
+                        "b": hb, "heat": np.clip(1.25 - 0.9 * r, 0, 1), "head": z == 0, "shape": 1 - 0.2 * r})
+    out += shed(k, t, level)
+    return out
+
+
+def shed(k: Rocket, t: float, level: float, m: int = 9) -> list[dict]:
+    """Sparks that come off the head, each born on the path at its own second: one in three shoots out to a side and
+    stops in the air (the crackle round the head), the others drift down and make the tail wide and ragged."""
+    if not k.loose:
+        return []
+    u, x, y, _ = path(k)
+    born = k.lift + (np.arange(int((k.burst - k.lift) * k.loose)) + 0.5) / k.loose
+    i = np.arange(len(born))
+    h, h2, h3 = (hash01(i, np.full(len(i), q), k.seed + 50) for q in (1, 2, 3))
+    crackle = h < 0.36
+    age, life = t - born, np.where(crackle, 0.16 + 0.14 * h2, 0.35 + 0.55 * h2)
+    on = (age > 0) & (age < life)
+    if not on.any():
+        return []
+    w = (born[on] - k.lift) / (k.burst - k.lift)
+    back = np.linspace(0, 1, m) * np.where(crackle, 0.075, 0.085)[on][:, None]
+    a = np.maximum(age[on][:, None] - back, 0)
+    turn = 2 * np.pi * h3[on][:, None]
+    size = k.width / 0.05
+    far = np.where(crackle, 0.105 * size, 0.045 * size)[on][:, None] * (1 - np.exp(-7 * a))      # stopped by the air
+    px = np.interp(w, u, x)[:, None] + np.cos(turn) * far + 0.02 * size * np.cos(turn) * a
+    py = np.interp(w, u, y)[:, None] + np.sin(turn) * far * np.where(crackle, 1.0, 0.3)[on][:, None] + 0.24 * a * a
+    q = (age / life)[on][:, None]
+    line = (1 - 0.75 * back / back[:, -1:]) * np.ones_like(px)
+    b = np.where(crackle, 0.95, 0.72)[on][:, None] * line * (1 - q) ** 0.6 * k.level * level
+    return [{"x": px, "y": py, "dx": -np.gradient(px, axis=1), "dy": -np.gradient(py, axis=1) + 1e-6, "b": b,
+             "heat": np.where(crackle, 0.8, 0.25)[on][:, None] * (1 - q) * line, "head": np.zeros(b.shape, bool),
+             "shape": 0.9 * line, "dim": np.broadcast_to(np.clip(1.6 * (1 - q), 0, 1), b.shape)}]
+
+
+def glow_on_water(k: Rocket, t: float) -> np.ndarray:
+    """(cols,) light of the head on the water under it: strongest the moment it leaves, then a faint path."""
+    if not k.lift - 0.03 < t < k.burst:
+        return np.zeros(COLS)
+    hx, hy = rocket_head(k, t)
+    up = (k.y0 - hy) * RATIO
+    c = (np.arange(COLS) + 0.5) / COLS
+    s = 0.030 + 0.16 * up
+    amp = 0.10 + 0.55 * np.exp(-max(t - k.lift, 0) / 0.35)
+    return k.level * amp * np.exp(-0.5 * ((c - hx) / s) ** 2)
+
+
+def born_alive(k: Rocket, t: float) -> np.ndarray:
+    """Seconds at which the sparks were born that shed draws at t, in its order."""
+    born = k.lift + (np.arange(int((k.burst - k.lift) * k.loose)) + 0.5) / k.loose
+    i = np.arange(len(born))
+    h, h2 = (hash01(i, np.full(len(i), q), k.seed + 50) for q in (1, 2))
+    life, age = np.where(h < 0.36, 0.16 + 0.14 * h2, 0.35 + 0.55 * h2), t - born
+    return born[(age > 0) & (age < life)]
+
+
+def sparse(k: Rocket, samples: list, t: float, keep: float = 0.2, near: float = 0.10, far: float = 0.24) -> list:
+    """The samples of comet with a share `keep` of the sparks born up to `near` picture widths over the water, all
+    of them from `far` on. A spark is there for its whole life or not at all."""
+    born = born_alive(k, t)
+    if not samples or not len(born):
+        return samples
+    *body, loose = samples
+    u, _, y, _ = path(k)
+    high = k.y0 * RATIO - np.interp((born - k.lift) / (k.burst - k.lift), u, y)
+    share = keep + (1 - keep) * smoothstep(near, far, high)
+    on = hash01(np.round(born * 1e4).astype(np.int64), np.zeros(len(born), int), k.seed + 90) < share
+    return body + ([{a: np.broadcast_to(v, loose["b"].shape)[on] for a, v in loose.items()}] if on.any() else [])
+
+
+def round_the_words(x0: float, lift: float, t0: float, x: float, y: float, keep_off: tuple, seed: int) -> Rocket:
+    """The straightest path from (x0, the water) to (x, y) that stays away from every box (x0, x1, y0, y1)."""
+    for side in np.arange(1.0, 9.0, 0.25):
+        k = Rocket(lift, t0, x0, WATER[0], x, y, side=float(side), seed=seed, width=0.020, tail=0.26, level=0.62,
+                   power=1.6, loose=34, fall=0.18)
+        if min(clearance(k, b) for b in keep_off) >= 0.018:
+            return k
+    raise ValueError(f"no path to {(x, y)} keeps away from the words: move that shell")
+
+
+def clearance(k: Rocket, box: tuple) -> float:
+    """Smallest distance (picture widths, 0 = it goes through) of a path to a box (x0, x1, y0, y1) in picture shares."""
+    _, x, y, _ = path(k)
+    dx = np.maximum(np.maximum(box[0] - x, x - box[1]), 0)
+    dy = np.maximum(np.maximum(box[2] * RATIO - y, y - box[3] * RATIO), 0)
+    return float(np.hypot(dx, dy).min())
+
+
+# ---- the fuse at the water, with long sparks like a sparkler
+@dataclass(frozen=True)
+class Fuse:
+    start: float              # second it catches fire (negative: before the loop starts)
+    end: float                # second the shell leaves and takes the fire with it
+    x: float                  # picture shares, y = the waterline
+    y: float
+    steps: tuple              # (second, size): it has grown to that size, with a flare, at that second
+    width: float = 0.12       # picture widths the sparks span at size 1
+    rate: float = 62.0        # sparks per second at size 1
+    cord: float = 0.045       # height of the burning point over the water at size 1, picture widths
+    seed: int = 3
+
+
+def fuse_size(f: Fuse, t) -> np.ndarray:
+    """0 before it burns, then one step after the other."""
+    out, before = np.zeros(np.shape(t)), 0.0
+    for at, s in f.steps:
+        out = out + (s - before) * smoothstep(at - 0.20, at - 0.08, t)
+        before = s
+    return out * (np.asarray(t) > f.start)
+
+
+def fuse_flare(f: Fuse, t) -> np.ndarray:
+    """1 at the moment of a step, gone a third of a second later."""
+    return sum(np.where(np.asarray(t) >= at - 0.2, np.exp(-np.maximum(np.asarray(t) - at, 0) / 0.10), 0.0) for at, _ in f.steps)
+
+
+def fuse_light(f: Fuse, t: float) -> float:
+    """How much light it gives (about 1 at size 1), a little uneven, dark once the shell has left."""
+    s = float(fuse_size(f, t)) * (1 - float(smoothstep(f.end, f.end + 0.15, t)))
+    return s * (1 + 0.35 * float(fuse_flare(f, t)) + 0.06 * float(np.sin(23 * t) * np.sin(9.1 * t)))
+
+
+def burning(f: Fuse, t: float, m: int = 24) -> list[dict]:
+    """Samples for draw (centre (0, 0)): the cord with its hot point, then the sparks."""
+    out, s, cell = [], float(fuse_size(f, t)), 1 / COLS
+    if f.start < t < f.end + 0.02 and s > 0:                                     # until the shell is there
+        top = f.cord * s
+        n = max(int(np.ceil(top / cell)) * 2, 4)
+        y = f.y * RATIO - np.linspace(top, 0, n)
+        hot = np.linspace(1, 0, n)
+        for dx in (-0.5, 0.5):                                                   # two cells wide
+            out.append({"x": np.full((1, n), f.x + dx * cell), "y": y[None], "dx": np.zeros((1, n)), "dy": np.ones((1, n)),
+                        "b": 0.55 + 0.45 * hot[None], "heat": hot[None], "head": (hot > 0.55)[None],
+                        "shape": 0.5 + 0.5 * hot[None], "dim": np.ones((1, n))})
+    k = np.arange(int((f.end - f.start) * f.rate * 2.2))
+    born = f.start + (k + 0.8 * hash01(k, k, f.seed)) / (f.rate * 2.2)
+    h, h2, h3 = (hash01(k, np.full(len(k), q), f.seed + 20) for q in (1, 2, 3))
+    then = fuse_size(f, born)
+    life = 0.20 + 0.16 * h2
+    age = t - born
+    on = (age > 0) & (age < life) & (then > 0) & (h < np.minimum(then / 2.2 + 0.25 * fuse_flare(f, born), 1.0))
+    if not on.any():
+        return out
+    a, then, life, k = age[on][:, None], then[on][:, None], life[on][:, None], k[on]
+    turn = (np.mod(k * GOLDEN / np.pi, 2.0) - 1.0)[:, None] * 1.70                # radians from straight up, fanned out
+    far = 0.5 * f.width * then * (0.70 + 0.45 * h3[on][:, None])
+    back = np.maximum(a - np.linspace(0, 1, m)[None] * 0.13, 0)
+    d = far * (1 - np.exp(-11 * back)) + 0.012
+    x = f.x + np.sin(turn) * d
+    y = f.y * RATIO - f.cord * then - np.cos(turn) * d + 0.5 * 1.1 * back * back
+    q, s = a / life, np.linspace(0, 1, m)[None]
+    line = (1 - 0.7 * s) * (y < f.y * RATIO)
+    dim = 1 - smoothstep(0.55, 1.0, q)
+    out.append({"x": x, "y": y, "dx": np.sin(turn) * np.ones_like(x), "dy": -np.cos(turn) * np.ones_like(x),
+                "b": 0.95 * line * dim, "heat": (0.75 * (1 - q)) * line, "head": (np.hypot(x - x[:, :1], y - y[:, :1]) < 0.6 * cell) & (h[on][:, None] < 0.12),
+                "shape": np.maximum(line, 0.2) * (line > 0), "dim": np.broadcast_to(dim, x.shape) * (line > 0)})
+    return out
+
+
+@dataclass(frozen=True)
+class Spray:
+    x: float                  # picture shares, y = the waterline
+    y: float
+    start: float              # seconds between which the single sparks leave
+    end: float
+    beats: tuple              # (second, height): a spray that reaches this high over the water
+    reach: float = 0.17       # how far the single sparks fly
+    rate: float = 36.0        # single sparks per second
+    grow: float = 0.16        # they fly this much farther after every beat
+    burst: int = 15           # sparks of one spray
+    lift: float = 0.03        # they start this high over the water (the burning point)
+    drag: float = 5.5
+    gravity: float = 0.35
+    seed: int = 7
+
+
+def _sparks(s: Spray):
+    """(born, far, turn, life, has a bright head) of every spark there will ever be."""
+    n = int((s.end - s.start) * s.rate)
+    i = np.arange(n)
+    h = [hash01(i, np.full(n, k), s.seed) for k in range(4)]
+    born = [s.start + (i + 0.8 * h[0]) / s.rate]
+    passed = sum((born[0] > at).astype(float) for at, _ in s.beats[1:])
+    far = [s.reach * (0.55 + 0.65 * h[1]) * (1 + s.grow * passed)]
+    ball = [h[3] < 0.3]                                        # few heads: heads alone are a string of beads
+    turn = [(np.mod(i * GOLDEN / np.pi, 2.0) - 1.0) * 1.30]
+    life = [0.30 + 0.18 * h[2]]
+    for k, (at, high) in enumerate(s.beats):
+        j = np.arange(s.burst)
+        g = [hash01(j, np.full(s.burst, q), s.seed + 40 + k) for q in range(4)]
+        a = (2 * (j + 0.5 + 0.5 * (g[0] - 0.5)) / s.burst - 1) * 1.30            # evenly fanned, 75 degrees to a side
+        born.append(at + 0.05 * g[1])
+        far.append(1.10 * (high - s.lift) * (1.0 - 0.30 * np.abs(a) / 1.30) * (1 - (0.25 + 0.25 * g[2]) * (j % 2)))
+        turn.append(a)
+        life.append(0.42 + 0.20 * g[3])
+        ball.append(j % 2 == 0)
+    return (np.concatenate(v) for v in (born, far, turn, life, ball))
+
+
+def spray(s: Spray, t: float, m: int = 48) -> dict | None:
+    """Samples for draw (centre (0, 0)), head first. None when nothing is in the air."""
+    born, far, turn, life, ball = _sparks(s)
+    on = (t > born) & (t < born + life)
+    if not on.any():
+        return None
+    age, far, turn, life, ball = ((v[on])[:, None] for v in (t - born, far, turn, life, ball))
+    u = np.linspace(0, 1, m)[None]
+    a = np.maximum(age - u * (0.06 + 0.22 * age), 0)                              # a stroke, not a ray from the fire
+    d = far * travel(a, s.drag)
+    x = s.x + np.sin(turn) * d
+    y = s.y * RATIO - s.lift - np.cos(turn) * d + sag(a, s.drag, s.gravity)
+    q = age / life
+    line = (1 - 0.75 * u) * (y < s.y * RATIO)
+    dim = (1 - smoothstep(0.45, 1.0, q)) * (line > 0)
+    return {"x": x, "y": y, "dx": -np.gradient(x, axis=1), "dy": -np.gradient(y, axis=1) - 1e-6, "b": 0.92 * line * dim,
+            "heat": 0.8 * (1 - q) * line, "head": ball & (np.hypot(x - x[:, :1], y - y[:, :1]) < 0.004), "shape": line, "dim": dim}
+
+
+# ---- a shell that opens twice
+@dataclass(frozen=True)
+class Break:
+    stars: Shell              # the first stage: only the sparks that burst again
+    after: float              # seconds between the two bursts
+    child: Shell              # pattern of the second burst (its t0, cx, cy, drift and seed are filled in)
+    wide: float = 1.0         # radius of the children at the sides, x the child's radius
+    tall: float = 1.0         # and of the ones over and under the centre
+    follow: float = 0.6       # share of a star's speed its children keep
+    sizes: tuple = ()         # own radius of every child (wreath), instead of the child's radius x wide / tall
+    along: bool = False       # turn every child with the flight of its star (the split is an x on its path)
+
+    @property
+    def at(self) -> float:
+        return self.stars.t0 + self.after
+
+
+@lru_cache(maxsize=64)
+def children(b: Break) -> tuple[Shell, ...]:
+    """The second bursts, one per star."""
+    s, v = b.stars, launch(b.stars)
+    x, y, _ = position(s, np.full(s.n, b.after), v)
+    speed = s.radius * s.drag * np.exp(-s.drag * b.after) / b.child.drag * b.follow
+    out = []
+    for i in range(s.n):
+        a = np.arctan2(v[i, 1], v[i, 0])
+        r = b.sizes[i] if b.sizes else b.child.radius * float(np.hypot(b.wide * np.cos(a), b.tall * np.sin(a)))
+        out.append(replace(b.child, t0=b.at, cx=s.cx + float(x[i]), cy=s.cy + float(y[i]) / RATIO, radius=r,
+                           drift=(float(v[i, 0] * speed), float(v[i, 1] * speed)), seed=b.child.seed + 31 * i,
+                           turn=a + np.pi / 4 if b.along else b.child.turn))
+    return tuple(out)
+
+
+def layers(b: Break, t: float, fade: float = 0.16) -> list[tuple[dict, tuple, str]]:
+    """What to draw at second t: the stars with their tails (they go dark within `fade` s after the break), then
+    the children."""
+    got, s = [], b.stars
+    keep = 1.0 - float(smoothstep(0, fade, t - b.at))
+    q = tails(s, t) if keep > 0 else None
+    if q is not None:
+        got.append((scaled(q, np.full(s.n, keep)), (s.cx, s.cy), s.hue))
+    if t > b.at:
+        for c in children(b):
+            q = tails(c, t)
+            if q is not None:
+                got.append((q, (c.cx, c.cy), c.hue))
+    return got
+
+
+# ---- round the words: where flowers fit, rays to exactly those places
+def free(x, y, boxes: tuple, view: tuple, room: float = 0.0) -> np.ndarray:
+    """Radius of the largest circle round (x, y) that stays `room` away from every box and inside view."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    r = np.minimum(np.minimum(x - view[0], view[1] - x), np.minimum(y - view[2], view[3] - y) * RATIO)
+    for a, b, c, d in boxes:
+        dx = np.maximum(np.maximum(a - x, x - b), 0)
+        dy = np.maximum(np.maximum(c - y, y - d), 0) * RATIO
+        r = np.minimum(r, np.hypot(dx, dy) - room)
+    return r
+
+
+def wreath(boxes: tuple, view: tuple, centre: tuple, n: int, room: float = 0.025, least: float = 0.04,
+           most: float = 0.1) -> tuple:
+    """((x, y, radius), ...): n flowers on the line that runs in the middle of the free strip round the boxes, evenly
+    spaced along it. boxes and view: (x0, x1, y0, y1) in picture shares. Parts of the strip that are narrower than
+    `least` get none (under the words, where the water starts)."""
+    a = np.linspace(0.5 * np.pi, 2.5 * np.pi, 1441)[:-1]                         # from straight down, clockwise on screen
+    d = np.linspace(0.02, 0.9, 700)[:, None]
+    x, y = centre[0] + d * np.cos(a), centre[1] + d * np.sin(a) / RATIO
+    r = free(x, y, boxes, view, room)
+    best = r.argmax(0)
+    i = np.arange(len(a))
+    x, y, r = x[best, i], y[best, i], r[best, i]
+    ok = np.nonzero(r >= least)[0]
+    if not len(ok):
+        raise ValueError("no room for a flower")
+    x, y, r = x[ok], y[ok], np.minimum(r[ok], most)
+    step = np.hypot(np.diff(x), np.diff(y) * RATIO)
+    arc = np.concatenate([[0], np.cumsum(np.minimum(step, 0.03))])
+    pick = np.searchsorted(arc, (np.arange(n) + 0.5) / n * arc[-1])
+    return tuple((float(x[k]), float(y[k]), float(r[k])) for k in pick)
+
+
+def aimed(shell: Shell, places, after: float) -> Shell:
+    """The shell with one spark per place (x, y): each one is at its place `after` seconds after the burst."""
+    share = float(travel(after, shell.drag)) * shell.radius
+    aim = tuple(((x - shell.cx) / share, (y - shell.cy) * RATIO / share) for x, y, *_ in places)
+    return replace(shell, form="aimed", aim=aim, n=len(aim))
+
+
+def frame_edge(centre: tuple, view: tuple, n: int, uneven: float = 0.0, seed: int = 0, power: float = 6.0) -> tuple:
+    """((x, y), ...): n places on a rounded frame just inside view, at even angles round the centre."""
+    a = 2 * np.pi * (np.arange(n) + 0.5) / n
+    c, s = np.cos(a), np.sin(a)
+    w = np.where(c > 0, view[1] - centre[0], centre[0] - view[0])
+    h = np.where(s > 0, view[3] - centre[1], centre[1] - view[2]) * RATIO
+    d = (np.abs(c / w) ** power + np.abs(s / h) ** power) ** (-1 / power)
+    d = d * (1 - uneven * np.random.default_rng(seed).random(n))
+    return tuple(zip((centre[0] + d * c).tolist(), (centre[1] + d * s / RATIO).tolist()))
+
+
+def spare(q: dict | None, centre: tuple, mask: np.ndarray, sky: Sky) -> dict | None:
+    """Samples with their light taken away where mask (rows, cols) goes to 0."""
+    if q is None:
+        return None
+    r, c = sky.cell(centre[0] + q["x"], centre[1] * RATIO + q["y"])
+    k = mask[np.clip(r, 0, ROWS - 1), np.clip(c, 0, COLS - 1)]
+    return {**q, "b": q["b"] * k, "dim": np.broadcast_to(q.get("dim", 1.0), q["b"].shape) * k}
+
+
+def thick(q: dict | None, cell: tuple, reach: float = 0.5) -> dict | None:
+    """Every stroke two cells wide for the first `reach` of its length: a copy one cell to the side (one row down
+    when it flies level). The copy is a little darker, so the stroke keeps a bright side. cell: width and height of a
+    cell in picture widths."""
+    if q is None:
+        return None
+    m = q["b"].shape[1]
+    near = np.linspace(0, 1, m)[None] <= reach
+    dx, dy = np.broadcast_to(q["dx"], q["b"].shape), np.broadcast_to(q["dy"], q["b"].shape)
+    level = np.median(np.abs(dx) / cell[0] - np.abs(dy) / cell[1], axis=1, keepdims=True) > 0
+    side = np.where(q["x"][:, :1] >= 0, 1, -1)
+    copy = {k: np.broadcast_to(v, q["b"].shape).copy() for k, v in q.items()}
+    copy["x"] += np.where(level, 0, side * cell[0])
+    copy["y"] += np.where(level, cell[1], 0)
+    copy["b"] *= 0.86 * near
+    copy["shape"] = copy.get("shape", copy["b"]) * near
+    return {k: np.concatenate([np.broadcast_to(v, q["b"].shape), copy[k]]) for k, v in q.items()}
+
+
+# ---- light on the words and on the river
+LUMA = np.array([0.2126, 0.7152, 0.0722])
+@dataclass(frozen=True)
+class Flash:
+    t0: float                 # second of the burst
+    x: float                  # picture shares
+    y: float
+    hue: str
+    power: float = 1.0        # 0..1
+
+
+def pulse(age, rise: float = 0.10, fall: float = 0.50):
+    """0 -> 1 in `rise` seconds, back to 0 `fall` seconds later, smooth at both ends."""
+    return smoothstep(0, rise, age) * (1 - smoothstep(rise, rise + fall, age))
+
+
+def wash(L: Layout, flashes, t: float, most: float = 0.35, speed: float = 2.4, reach: float = 0.55):
+    """(share (cells,), colour (cells, 3)): how much of which light lies on every letter cell. speed: picture widths
+    per second the light needs to cross the words; reach: distance at which it is down to a third."""
+    p = centres(L)
+    total, colour = np.zeros(len(p)), np.zeros((len(p), 3))
+    for f in flashes:
+        if not 0 < t - f.t0 < 1.4:
+            continue
+        d = np.hypot(p[:, 0] - f.x, p[:, 1] - f.y * RATIO)
+        a = f.power * np.exp(-(d / reach) ** 2) * pulse(t - f.t0 - d / speed)
+        total += a
+        colour += a[:, None] * np.array(HUES[f.hue][1])
+    return most * np.minimum(total, 1.0), colour / np.maximum(total, 1e-9)[:, None]
+
+
+def tint(sky: Sky, L: Layout, share: np.ndarray, colour: np.ndarray, hold: float = 0.8):
+    """Mix the light into the letters' ink. hold: 1 keeps the brightness of the letter, 0 lets it drop to the mix."""
+    on = share > 1e-3
+    r, c, k = L.r[on], L.c[on], share[on][:, None]
+    old = sky.fg[r, c]
+    new = old + (colour[on] - old) * k
+    gain = (old @ LUMA) / np.maximum(new @ LUMA, 1e-9)
+    sky.fg[r, c] = new * (1 + hold * (gain - 1))[:, None]
+    return sky
+
+
+def on_water(flashes, t: float, gain: float = 0.30, width: float = 0.16) -> np.ndarray:
+    """(cols, 3) light of the bursts on the river, the same pulse and colour."""
+    x, out = (np.arange(COLS) + 0.5) / COLS, np.zeros((COLS, 3))
+    for f in flashes:
+        a = gain * f.power * float(pulse(t - f.t0 - 0.03))
+        if a > 0:
+            out += a * np.exp(-0.5 * ((x - f.x) / width) ** 2)[:, None] * np.array(HUES[f.hue][1])
+    return out
+
+
+def reflect(sky: Sky, r0: int, r1: int, t: float, top: int, gain: float, extra: np.ndarray, floor: float = 0.055):
+    """Paint rows r0..r1 with the light of rows top..r0. Every column carries the light above it down the band (the
+    light paths under a burst), a little of it from the mirrored slab only, wider toward the viewer.
+    extra: (COLS, 3) more light on the water. The two ripples make whole turns per loop: a clean seam."""
+    omega = (2 * np.pi * 4 / LENGTH, 2 * np.pi * 3 / LENGTH)
+    n = r1 - r0
+    light = sky.fg * np.minimum(sky.b, 1.0)[..., None]
+    edges = np.linspace(r0, top, n + 1).round().astype(int)
+    whole = light[top:r0].mean(0) + extra
+    seen = []
+    for k in range(n):
+        slab = light[edges[k + 1]:max(edges[k], edges[k + 1] + 1)].mean(0)
+        w = 3 + k
+        pad = np.pad(0.65 * whole + 0.35 * slab, ((w + 1, w), (0, 0)))
+        cum = np.cumsum(pad, 0)
+        seen.append((cum[2 * w + 1:] - cum[:-2 * w - 1]) / (2 * w + 1))
+    seen = np.array(seen) * gain
+    lum = seen.max(-1, keepdims=True)
+    lum = np.clip(lum - floor, 0, None)                                        # weak light leaves the water black
+    c, k = np.arange(COLS), np.arange(n)[:, None]
+    x = c / COLS * 120
+    grain = hash01(np.floor(x / 3 + 0.37 * k).astype(np.int64), np.broadcast_to(k, (n, COLS)), 9)
+    rip = np.sin(x * 0.50 + k * 2.3 + omega[0] * t) + 0.7 * np.sin(x * 0.23 - k * 1.7 - omega[1] * t + 1.0) + 1.6 * (grain - 0.5)
+    b = np.clip(lum[..., 0] * 3.2, 0, 1) * np.clip(0.28 + 0.55 * rip, 0, 1)
+    tint = seen / np.maximum(seen.max(-1, keepdims=True), 1e-6)
+    g = np.select([b > 0.42, b > 0.20, b > 0.09, b > 0.04], [IDX["="], IDX["~"], IDX["-"], IDX["."]], 0)
+    rr, cc = np.nonzero(g)
+    q = np.ceil(b[rr, cc] * 6) / 6
+    sky.b[r0:r1] = 0
+    sky.glyph[r0:r1] = 0
+    sky.put(r0 + rr, cc, np.maximum(b[rr, cc], 0.05), g[rr, cc], tint[rr, cc] * (0.25 + 1.15 * q)[:, None])
+    return sky
+
+
+def quay(sky: Sky, r: int, colour=(0.115, 0.062, 0.022)):
+    """The waterline: one fixed, dim row of masonry (the still surface for the hidden signature)."""
+    h = hash01(np.arange(COLS), np.zeros(COLS, int), 5)
+    g = np.select([h < 0.55, h < 0.8], [IDX["="], IDX["#"]], IDX["%"])
+    sky.b[r], sky.glyph[r], sky.fg[r] = 0.08, g, np.array(colour) * (0.8 + 0.4 * h)[:, None]
+    return sky
+
+
+def splash(x0: float, t0: float, t: float, size: float = 1.0, n: int = 46, life: float = 0.95, m: int = 8,
+           seed: int = 0) -> dict | None:
+    """Water thrown up where a shell leaves the river, lit by its flame. Samples for draw (centre (0, 0)).
+    Every drop rises and falls back to the line."""
+    y0 = WATER[0] * RATIO
+    i = np.arange(n)
+    h, h2, h3 = (hash01(i, np.full(n, k), seed + 70) for k in (1, 2, 3))
+    age, end = t - t0, life * (0.55 + 0.45 * h3)
+    up, side = size * (0.16 + 0.34 * h2 ** 1.5), size * (h - 0.5) * 0.44 * (1.25 - 0.8 * h2)
+    g = 2 * up / end                                                             # back at the line when its life ends
+    on = (age > 0) & (age < end)
+    if not on.any():
+        return None
+    s = np.linspace(0, 1, m)
+    a = np.maximum(age - s * 0.10, 0)[None]
+    x, y = x0 + side[on][:, None] * a, y0 - up[on][:, None] * a + 0.5 * g[on][:, None] * a * a
+    q = (age / end[on])[:, None]
+    b = (1 - 0.7 * s) * np.clip(1.5 * (1 - q), 0, 1) * (y < y0) * 0.85
+    return {"x": x, "y": y, "dx": -np.gradient(x, axis=1), "dy": -np.gradient(y, axis=1) + 1e-6, "b": b,
+            "heat": 0.35 * (1 - q) * np.ones_like(b), "head": np.broadcast_to(s < 0.1, b.shape),
+            "shape": (1 - 0.6 * s) * (y < y0), "dim": np.broadcast_to(np.clip(2.2 * (1 - q), 0, 1), b.shape)}
+
+
+# ============================================================ the show
+# Change these and run again. x and y are shares of the 9:16 picture (0, 0 = top left), sizes are shares of its width.
+
+ACCENT = "ruby"                                    # the second colour next to gold, any name in HUES
+
+DIGITS_AT = 0.243                                  # height of 3 2 1, one second each
+ZERO = 3.0                                         # the count is over, the first shell opens
+FIRST_LIFT = 1.0                                   # it leaves the water with the digit 2
+BIG_LIFT, BIG = 3.95, 5.1                          # the biggest one climbs, opens
+GO, DONE = (6.0, 6.2, 6.4), (6.54, 6.77, 7.0)      # its sparks turn into the three lines of words
+CROWN = 11.1                                       # rays out from behind the words, 0.4 s later red flowers
+CALM = (12.05, 12.45)                              # everything but the words goes dark
+OUT = 12.7                                         # the words fall into the river
+
+# second, x, y, radius, kind, red?, seconds of climb
+# kinds: B the first one, long strokes / P round / W willow / O hoop / R rays behind the words
+SHOW = (
+    (3.00, 0.50, 0.362, 0.405, "B", 0, 0),
+    (3.50, 0.68, 0.32, 0.28, "W", 0, 0.9),
+    (3.90, 0.35, 0.31, 0.24, "O", 1, 0.8),
+    (4.20, 0.73, 0.46, 0.25, "P", 0, 0.7),
+    (4.40, 0.30, 0.47, 0.25, "P", 1, 0.6),
+    (4.60, 0.75, 0.30, 0.25, "P", 0, 0.7),
+    # ... the biggest one, the words; then round the words:
+    (7.40, 0.20, 0.21, 0.09, "P", 1, 0.6),
+    (7.90, 0.50, 0.42, 0.46, "R", 0, 0),
+    (8.55, 0.81, 0.20, 0.09, "P", 0, 0.6),
+    (9.60, 0.50, 0.42, 0.46, "R", 1, 0),
+    (10.25, 0.20, 0.21, 0.09, "O", 0, 0.6),
+    (7.47, 0.80, 0.21, 0.09, "P", 1, 0.6),
+    (8.62, 0.19, 0.20, 0.09, "P", 0, 0.6),
+    (10.32, 0.80, 0.21, 0.09, "O", 0, 0.6),
+)
+
+# when each of the first six cools and goes out, so that the sky is free for the biggest one
+COOL = {3.0: Cool(4.20, 4.80), 3.5: Cool(4.44, 4.94), 3.9: Cool(4.52, 5.02, spread=0.12),
+        4.2: Cool(4.52, 5.06), 4.4: Cool(4.60, 5.20), 4.6: Cool(4.84, 5.38)}
+LIFE = {"B": 1.95, "P": 1.15, "W": 1.38, "O": 0.94, "R": 1.60}
+BEHIND = 0.72                                      # brightness of the shells beside the words
+
+BALL = Shell(BIG, 0.50, 0.385, 0.40, n=170, drag=4.2, gravity=0.05, life=2.6, seed=27, crisp=True, flash=1.0)
+CORE = replace(BALL, radius=0.20, n=60, seed=28)
+RED = Shell(0, 0, 0, 1, hue=ACCENT, drag=5.0, crisp=True, flash=1.0)
+FINALE = Break(replace(BALL, n=12, form="ring", life=1.2, seed=6), 0.40,
+               replace(RED, radius=0.105, n=16, life=1.3, gravity=0.08, seed=70), wide=1.35, tall=0.5)
+
+FIRST_ROCKET = Rocket(FIRST_LIFT, ZERO, 0.50, WATER[0], 0.50, 0.362, width=0.060, tail=0.37, power=1.15, side=1.0,
+                      seed=4, kick=0.12)
+BIG_ROCKET = Rocket(BIG_LIFT, BIG, 0.50, WATER[0], 0.50, 0.385, width=0.078, tail=0.46, power=1.35, loose=190, seed=9,
+                    fall=0.22)
+FUSE = Fuse(-0.65, FIRST_LIFT, 0.50, WATER[0], ((-0.5, 1.0), (0.0, 1.6)), width=0.25, rate=34.0, cord=0.016)
+SPRAY = Spray(0.50, WATER[0], -0.55, FIRST_LIFT, ((-0.15, 0.30), (0.47, 0.19)), reach=0.23, grow=0.07, lift=0.018)
+DIGIT_LIGHT = ((-0.15, 0.60), (0.88, 0.44), (1.88, 0.28))              # second, brightness of the rays behind 3 2 1
+PETALS = petals(38, 22, seed=5)
+CELL = (1 / COLS, RATIO / ROWS)                    # size of a cell in picture widths
+
+
+# ---- the words
+@lru_cache(maxsize=1)
+def words() -> Layout:
+    return join(cell_line("HAPPY", 0.285, 2, 2, wide=1), cell_line("NEW YEAR", 0.394, 2, 5), stencil(YEAR, 58, 27))
+
+
+@lru_cache(maxsize=3)
+def digit(k: int) -> Layout:
+    return stencil(COUNT[k], 20, 42)
+
+
+@lru_cache(maxsize=1)
+def boxes() -> tuple:
+    return tuple((c0 / COLS, c1 / COLS, r0 / ROWS, r1 / ROWS) for r0, r1, c0, c1 in words().boxes)
+
+
+@lru_cache(maxsize=4)
+def clear(soft: float) -> np.ndarray:
+    """0 on the words, between them and between them and the water, 1 a few cells away."""
+    L = words()
+    a, b, y = L.boxes
+    more = ((a[0], b[1], a[2], a[3]), (b[0], y[1], b[2], b[3]), (y[0], ROWS, y[2] + 2, y[3] - 2))
+    return keep_clear(replace(L, boxes=L.boxes + more), 1.6, soft)
+
+
+@lru_cache(maxsize=1)
+def turn() -> Plan:
+    """Which spark of the biggest shell writes which part of the words, and when."""
+    return plan((BALL, CORE), words(), GO, DONE, 0.16, sweep=0.6)
+
+
+def count(t: float):
+    """(digit, seconds it has been full, level): two frames on, then still, two frames off."""
+    k, at = divmod(int(round(t * FPS)) + 2, FPS)
+    if not 0 <= k < len(COUNT):
+        return None
+    return k, (at - 2) / FPS, {0: 0.40, 1: 0.75, FPS - 2: 0.55, FPS - 1: 0.22}.get(at, 1.0)
+
+
+@lru_cache(maxsize=3)
+def gleam(k: int) -> Shell:
+    """The long rays behind digit k."""
+    t0, level = DIGIT_LIGHT[k]
+    last = k == len(DIGIT_LIGHT) - 1
+    s = Shell(t0, 0.50, DIGITS_AT, 0.45, drag=8.0, gravity=0.04, life=0.66 if k else 0.70, tail=0.20, linger=0.30,
+              level=level, head=0.5 if last else 0.9, crisp=True, seed=302 + k)
+    ends = frame_edge((0.50, DIGITS_AT), (0.100, 0.900, 0.035, 0.500), 34, uneven=0.30, seed=32 + k, power=2.2)
+    if last:
+        ends = tuple((0.5 + 0.85 * (a - 0.5), DIGITS_AT + 0.85 * (b - DIGITS_AT)) for a, b in ends)
+    return aimed(s, ends, 0.42)
+
+
+# ---- the shells
+@lru_cache(maxsize=1)
+def rays() -> Shell:
+    s = Shell(CROWN, 0.50, 0.42, 0.46, drag=8.0, life=1.5, tail=0.9, linger=0.5, level=0.72, head=0.9, crisp=True, seed=40)
+    return aimed(s, frame_edge((0.50, 0.42), (0.065, 0.935, 0.150, 0.615), 46, uneven=0.10, seed=4), 0.6)
+
+
+@lru_cache(maxsize=1)
+def crown() -> Break:
+    """The last climax: a wreath of small red flowers round the words."""
+    spots = wreath(boxes(), (0.088, 0.912, 0.156, 0.612), (0.50, 0.42), 14, room=0.022, least=0.045, most=0.085)
+    red = replace(RED, n=14, life=1.2, gravity=0.04, seed=90)
+    return Break(aimed(rays(), spots, after=0.40), 0.40, red, follow=0, sizes=tuple(r for *_, r in spots))
+
+
+def beside(e) -> bool:
+    """Is it one of the small shells in the corners over the words?"""
+    return e[0] > GO[0] and e[4] != "R"
+
+
+def shells_of(n: int) -> list[Shell]:
+    """What line n of SHOW is made of."""
+    t0, x, y, r, kind, red, _ = SHOW[n]
+    early, small, hue = t0 < GO[0], beside(SHOW[n]), ACCENT if red else "gold"
+    look = dict(life=LIFE[kind] + 0.25 * early, level=1.0 if early else BEHIND, seed=20 + n, crisp=True, flash=1.0)
+    if kind == "B":
+        return [Shell(t0, x, y, r, n=len(PETALS), hue=hue, gravity=0.18, form="aimed", aim=PETALS, **look)]
+    if kind == "R":
+        look.update(level=0.86, flash=0.0)
+        return [Shell(t0, x, y, r, n=150, hue=hue, drag=4.5, gravity=0.05, tail=0.9, linger=0.5, **look)]
+    if kind == "W":
+        return [Shell(t0, x, y, r, n=34 if small else 108, hue="amber", drag=3.4, gravity=0.34, tail=1.3, glitter=0.30,
+                      up=0.35, head=0.8, **look)]
+    if kind == "O":
+        return [Shell(t0, x, y, r * (1 + 0.07 * k), n=30, hue=hue, tail=0.10, linger=0.12, form="ring", tilt=0.55,
+                      turn=-0.4, gravity=0.06, **{**look, "seed": 20 + n + k}) for k in (0, 1)]
+    s = Shell(t0, x, y, r, n=40 if small else int(60 + 150 * r), hue=hue, **look)
+    return [s, replace(s, radius=r * 0.34, n=9 if small else max(18, s.n // 4), hue="white", life=min(1.1, s.life),
+                       tail=0.25, linger=0.3, gravity=0.06, seed=120 + n)]
+
+
+def bursts_of(n: int, t: float) -> list:
+    """[(samples, centre, hue)] of line n of SHOW at second t."""
+    e, got = SHOW[n], []
+    for s in shells_of(n):
+        q = strokes(s, t, Snap(quick=0.92, fast=20.0, hollow=0.62, clears=1.2)) if e[4] == "B" else tails(s, t)
+        if e[0] in COOL:
+            q = cool(q, COOL[e[0]], s.seed, t)
+        if q is None:
+            continue
+        if beside(e):
+            reach = 0.45 if e[4] == "O" and not e[5] else 0.0
+        elif e[4] == "R":
+            reach = 0.0
+        else:
+            reach = {"W": 1.0, "O": 0.6, "B": 0.42}.get(e[4], 0.0)
+        got.append((thick(q, CELL, reach) if reach else q, (s.cx, s.cy), s.hue))
+    return got
+
+
+@lru_cache(maxsize=32)
+def small_rocket(n: int) -> Rocket | None:
+    t0, x, y, *_, climb = SHOW[n]
+    if not climb:
+        return None
+    if beside(SHOW[n]):                                                         # up the side, never over the words
+        return round_the_words(0.145 if x < 0.5 else 0.855, t0 - climb, t0, x, y, boxes(), 60 + n)
+    return Rocket(t0 - climb, t0, x - 0.12 if x < 0.5 else x + 0.12, WATER[0], x, y, width=0.024, tail=0.28, side=2.2,
+                  power=1.6, level=0.75, loose=40, seed=60 + n, fall=0.18)
+
+
+@lru_cache(maxsize=1)
+def flashes() -> tuple:
+    """Every burst as a light on the words and on the river."""
+    out = [Flash(t0, x, y, ACCENT if red else "gold", min(1.0, 0.45 + 1.3 * r)) for t0, x, y, r, _, red, _ in SHOW]
+    out += [Flash(BIG, 0.50, 0.385, "gold", 1.0)] + [Flash(BIG + 0.4, 0.50 + d, 0.385, ACCENT, 0.8) for d in (-0.32, 0.0, 0.32)]
+    return tuple(out + [Flash(CROWN, 0.5, 0.42, "gold", 1.0)] + [Flash(CROWN + 0.4, x, 0.40, ACCENT, 0.7) for x in (0.14, 0.86)])
+
+
+def shore(now: float):
+    """Light on the river under the count, a little more with every digit, and how much it mirrors."""
+    n = 2 + sum(float(smoothstep(0, 0.12, now - k)) for k in range(1, len(COUNT)))
+    on = float(smoothstep(-0.6, 0.0, now) * (1 - smoothstep(0, 0.5, now - ZERO)))
+    a = (0.02 + 0.20 * n) * on + 0.10 * fuse_light(FUSE, now)
+    x = (np.arange(COLS) + 0.5) / COLS
+    light = a * np.exp(-0.5 * ((x - 0.5) / (0.08 + 0.028 * n)) ** 2)[:, None] * np.array(HUES["gold"][1])
+    return light, 1 - 0.32 * on * (1 - n / 4)
+
+
+# ---- one moment
+def frame(t: float):
+    """Any second of the film, alone: (glyphs, colours), glyphs index into GLYPHS, colours are linear light."""
+    sky, L = Sky(), words()
+    glow_, gold = np.zeros((COLS, 3)), np.array(HUES["gold"][1])
+    go, stand = GO[0], DONE[-1]
+    calm = float(1 - smoothstep(*CALM, t))
+    ready = float(smoothstep(go, stand - 0.25, t) * (1 - smoothstep(OUT + 0.15, OUT + 0.5, t)))
+
+    def climb(k, now, light, level=1.0):
+        nonlocal glow_
+        got = comet(k, now, level)
+        for q in sparse(k, got, now) if k is FIRST_ROCKET else got:
+            draw(sky, q)
+        glow_ = glow_ + glow_on_water(k, now)[:, None] * light * gold
+
+    # the first six and what falls out of them
+    for n, e in enumerate(SHOW):
+        if e[0] > go:
+            continue
+        if small_rocket(n):
+            climb(small_rocket(n), t, 0.5)
+        for q, at, hue in bursts_of(n, t):
+            if e[4] == "B":                                                     # it leaves room for the next ones
+                near = [(x, y, 1.12 * r * float(travel(t - t0, 3.3))) for t0, x, y, r, *_ in SHOW[1:] if t0 < min(t, go)]
+                q = scaled(spare(q, at, room(near), sky), np.full(len(q["b"]), 1 - 0.05 * float(smoothstep(0.50, 1.10, t - e[0]))))
+            draw(sky, q, at, hue)
+        s = shells_of(n)[0]
+        draw(sky, falling(s, COOL[e[0]], t), (s.cx, s.cy), "red" if e[5] else "amber")
+
+    # the rays behind the words, the last climax
+    sky.dim(1 - (1 - clear(5.0)) * ready, cool=True)
+    for n, e in enumerate(SHOW):
+        for q, at, hue in bursts_of(n, t) if e[4] == "R" else ():
+            draw(sky, scaled(q, np.full(len(q["b"]), calm)), at, hue)
+    q = thick(tails(rays(), t), CELL, 0.5)
+    if q is not None:
+        k = calm * (1 - 0.45 * float(smoothstep(0.42, 0.75, t - CROWN)))
+        draw(sky, scaled(q, np.full(len(q["b"]), k)), (0.50, 0.42))
+
+    # the biggest one
+    if BIG_LIFT < t < BIG + 1:
+        climb(BIG_ROCKET, t, 1.0)
+        draw(sky, splash(0.50, BIG_LIFT, t, 1.1, seed=3), hue="amber")
+    if t < stand + 0.2:
+        for s, keep in zip((BALL, CORE), ray_keep(turn(), t)):
+            q = tails(s, t)
+            if q is not None:
+                draw(sky, scaled(q, keep * (1 - 0.45 * smoothstep(0.42, 0.75, t - s.t0))), (s.cx, s.cy))
+        for q, at, hue in layers(FINALE, t):
+            draw(sky, scaled(q, np.full(len(q["b"]), float(1 - smoothstep(go, go + 0.35, t)))), at, hue)
+
+    # its sparks become the words
+    if t > go:
+        p, leave = turn(), leave_times(L, OUT, 0.28, 0.05)
+        since, left = t - p.cell_t, stays(leave, t)
+        sky.dim(1 - (1 - clear(3.0)) * ready, cool=True)
+        near = keep_clear(L, 1.0, 2.0)
+        for n, e in enumerate(SHOW):
+            if not beside(e):
+                continue
+            k = small_rocket(n)
+            for q in comet(k, t):
+                draw(sky, spare(q, (0.0, 0.0), near * calm, sky))
+            glow_ = glow_ + glow_on_water(k, t)[:, None] * 0.5 * gold
+            for q, at, hue in bursts_of(n, t):
+                draw(sky, scaled(spare(q, at, near, sky), np.full(len(q["b"]), calm)), at, hue)
+        for q, at, hue in layers(crown(), t):
+            draw(sky, scaled(spare(q, at, near, sky), np.full(len(q["b"]), calm)), at, hue)
+        paint_letters(sky, L, since, t, level=left, flash=np.where(L.line == 2, 1.6, 1.0))
+        share, light = wash(L, flashes(), t)
+        tint(sky, L, share * ((since >= 0) & (left > 0.05)), light)
+        draw(sky, fringe(L, since, t + 2.0, level=left))
+        draw(sky, flyers(p, t))
+        draw(sky, drops(L, leave, t, WATER[0] * RATIO))
+
+    # the count; the end of the loop already lights the fuse of the next one
+    now = t - LENGTH if t > LENGTH + FUSE.start - 0.1 else t
+    for q in burning(FUSE, now):
+        draw(sky, q)
+    draw(sky, spray(SPRAY, now))
+    light, mirror = shore(now)
+    glow_ = glow_ + light
+    climb(FIRST_ROCKET, now, 1.0, 0.80 + 0.20 * np.clip((now + 2.0) / 4.7, 0, 1))
+    draw(sky, splash(0.50, FIRST_LIFT, now, 1.0, n=14), hue="amber")
+    d = count(now)
+    if d:
+        r0, r1, c0, c1 = digit(d[0]).boxes[0]
+        sky.b[r0:r1 + 2, c0 - 2:c1 + 2] = sky.glyph[r0:r1 + 2, c0 - 2:c1 + 2] = 0
+    for n in range(len(COUNT)):
+        g = gleam(n)
+        q = tails(g, now)
+        if q is not None:
+            off = 0.0 if not d else 1.0 if n else min(1.0, 1.4 * d[2])
+            draw(sky, spare(q, (g.cx, g.cy), 1 - (1 - keep_clear(digit(n), 1.0, 6.0)) * off, sky), (g.cx, g.cy))
+    glow_ = glow_ + on_water([Flash(b, 0.5, DIGITS_AT, "gold", 1.4 * a) for b, a in DIGIT_LIGHT], now)
+    if d:
+        D = digit(d[0])
+        sky.dim(1 - (1 - keep_clear(D, 1.0, 3.0)) * min(1.0, 1.4 * d[2]))
+        paint_letters(sky, D, np.full(len(D.r), max(d[1], 0.0)), 0.0, level=d[2])
+
+    # the river
+    glow_ = glow_ + on_water(flashes(), t) + on_water((Flash(ZERO - 0.05, 0.50, 0.362, "gold"),), t, gain=0.55, width=0.34)
+    r0, r1 = int(WATER[0] * ROWS), int(WATER[1] * ROWS)
+    reflect(sky, r0 + 1, r1, t, int(0.13 * ROWS), mirror, glow_)
+    quay(sky, r0)
+    sky.glyph[r1:] = 0
+    sky.glyph[r0, 36:45] = [GLYPHS.index(ch) for ch in "kimseenam"]              # who made it
+    on = sky.glyph > 0
+    return np.where(on, sky.glyph, 0)[:SHOWN], np.where(on[..., None], sky.fg, 0)[:SHOWN]
+
+
+def screen_colour(fg: np.ndarray) -> np.ndarray:
+    """Linear light -> 0..255 sRGB. Bright sparks get softer, not white."""
+    def shoulder(x):
+        return np.where(x > 0.75, 0.75 + 0.25 * (1 - np.exp(-np.maximum(x - 0.75, 0) / 0.25)), x)
+    fg = fg * np.array([1.0, 0.94, 0.78])                                       # a warm light
+    top = fg.max(-1, keepdims=True)
+    per = shoulder(fg)
+    x = per + 0.93 * (fg * (shoulder(top) / np.maximum(top, 1e-9)) - per)
+    x = np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(np.maximum(x, 1e-9), 1 / 2.4) - 0.055)
+    return np.clip(np.round(x * 255), 0, 255).astype(np.uint8)
+
+
+# ============================================================ playing it
+
+def terminal():
+    """Live in the terminal, in 24 bit colour. Ctrl+C stops it."""
+    cols, rows = shutil.get_terminal_size()
+    while cols < COLS or rows < SHOWN:
+        print(f"\x1b[2J\x1b[HThis window has {cols} x {rows} characters, the show needs {COLS} x {SHOWN}.\n"
+              "Make the window larger and the font smaller (Ctrl or Cmd and -). It starts by itself.\nCtrl+C to quit.",
+              flush=True)
+        time.sleep(0.5)
+        cols, rows = shutil.get_terminal_size()
+    left, begin = " " * ((cols - COLS) // 2), time.perf_counter()
+    print("\x1b[?25l\x1b[2J", end="")                                            # hide the cursor, clear
+    try:
+        while True:
+            t = (time.perf_counter() - begin) % LENGTH
+            glyphs, colours = frame(int(t * FPS) / FPS)
+            colours, lines = screen_colour(colours), []
+            for g, row in zip(glyphs, colours):
+                line, last = left, None
+                for k, colour in zip(g.tolist(), row.tolist()):
+                    if k and colour != last:
+                        line += "\x1b[38;2;%d;%d;%dm" % tuple(colour)
+                        last = colour
+                    line += GLYPHS[k]
+                lines.append(line)
+            sys.stdout.write("\x1b[H" + "\n".join(lines))
+            sys.stdout.flush()
+            time.sleep(max(0.0, 1 / FPS - (time.perf_counter() - begin) % LENGTH + t))
+    finally:
+        print("\x1b[0m\x1b[?25h\x1b[2J\x1b[H", end="")
+
+
+def film():
+    """The whole loop packed for the browser: (facts as a dict, bytes)."""
+    n = round(LENGTH * FPS)
+    glyphs, colours = np.zeros((n, SHOWN, COLS), np.uint8), np.zeros((n, SHOWN, COLS), np.uint32)
+    for k in range(n):
+        glyphs[k], c = frame(k / FPS)
+        r, g, b = np.moveaxis(np.minimum((screen_colour(c).astype(np.uint32) + 4) // 8, 31), -1, 0)
+        colours[k] = r << 10 | g << 5 | b
+        if k % 5 == 0 or k == n - 1:
+            print(f"\rdrawing {k + 1} of {n} frames", end="", flush=True)
+    print()
+    colours[glyphs == 0] = 0
+    all_, inv, many = np.unique(colours, return_inverse=True, return_counts=True)
+    rgb = np.stack([all_ >> 10, all_ >> 5 & 31, all_ & 31], -1).astype(int)
+    keep = np.argsort(-many, kind="stable")[:255]                                # the 255 most used, the rest: the nearest
+    near = np.array([np.argmin(((rgb[keep] - c) ** 2).sum(1)) for c in rgb])
+    cells = np.stack([glyphs, near[inv].reshape(colours.shape).astype(np.uint8)], 1).reshape(n, -1)
+    cells[:, SHOWN * COLS:][glyphs.reshape(n, -1) == 0] = 0
+    cells[1:] ^= cells[:-1].copy()
+    facts = {"cols": COLS, "rows": SHOWN, "fps": FPS, "frames": n, "glyphs": GLYPHS,
+             "palette": np.minimum(rgb[keep] * 8, 255).tolist()}
+    return facts, zlib.compress(cells.tobytes(), 9)
+
+
+PLAYER = r"""
+// Plays the frames that fireworks.py worked out: one byte for the character and one for the colour of every cell.
+async function playFireworks(canvas, film, packed, clock) {
+  const { cols, rows, fps, frames, glyphs, palette } = film, size = cols * rows;
+  const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate'));
+  const cells = new Uint8Array(await new Response(stream).arrayBuffer());
+  for (let i = 2 * size; i < cells.length; i++) cells[i] ^= cells[i - 2 * size];  // stored as changes
+  const w = 9, h = 15, sheet = document.createElement('canvas');                 // every character in every colour
+  const wide = Math.min(innerWidth, innerHeight * cols * w / (rows * h)) * devicePixelRatio, k = wide > 1400 ? 2 : 1;
+  sheet.width = glyphs.length * w * k; sheet.height = palette.length * h * k;
+  const s = sheet.getContext('2d');
+  s.font = `bold ${h * k * 0.92}px "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace`;
+  s.lineWidth = 0.4 * k; s.textAlign = 'center'; s.textBaseline = 'middle';
+  palette.forEach((c, y) => {
+    s.fillStyle = s.strokeStyle = `rgb(${c})`;
+    [...glyphs].forEach((g, x) => {
+      s.save(); s.beginPath(); s.rect(x * w * k, y * h * k, w * k, h * k); s.clip();
+      s.fillText(g, (x + 0.5) * w * k, (y + 0.54) * h * k);
+      s.strokeText(g, (x + 0.5) * w * k, (y + 0.54) * h * k); s.restore();
     });
-    replayBtn.addEventListener("click", () => {
-      simTime = 0;
-      playing = true;
-      toggleBtn.textContent = "Pause";
-    });
-    seek.addEventListener("input", () => {
-      simTime = parseFloat(seek.value);
-      playing = false;
-      toggleBtn.textContent = "Play";
-    });
+  });
+  canvas.width = cols * w * k; canvas.height = rows * h * k;
+  const c = canvas.getContext('2d'), copy = () => document.createElement('canvas').getContext('2d');
+  const ink = copy(), near = copy(), far = copy();                               // the characters, two sizes of glow
+  ink.canvas.width = canvas.width; ink.canvas.height = canvas.height;
+  near.canvas.width = canvas.width / (4 * k); near.canvas.height = canvas.height / (4 * k);
+  far.canvas.width = canvas.width / (20 * k); far.canvas.height = canvas.height / (20 * k);
+  let shown = -1;
+  const start = performance.now();
+  const draw = (n) => {
+    const at = 2 * size * n, W = canvas.width, H = canvas.height;
+    ink.clearRect(0, 0, W, H);
+    for (let i = 0; i < size; i++) {
+      const g = cells[at + i];
+      if (g) ink.drawImage(sheet, g * w * k, cells[at + size + i] * h * k, w * k, h * k,
+        (i % cols) * w * k, Math.floor(i / cols) * h * k, w * k, h * k);
+    }
+    for (const [glow, from] of [[near, ink], [far, near]]) {
+      glow.globalCompositeOperation = 'copy';
+      glow.drawImage(from.canvas, 0, 0, glow.canvas.width, glow.canvas.height);
+    }
+    c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1;
+    c.fillStyle = '#000'; c.fillRect(0, 0, W, H);
+    c.globalCompositeOperation = 'lighter';
+    c.globalAlpha = 0.9; c.drawImage(near.canvas, 0, 0, W, H);
+    c.globalAlpha = 0.3; c.drawImage(far.canvas, 0, 0, W, H);
+    c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1;
+    c.drawImage(ink.canvas, 0, 0);
+  };
+  const tick = () => {
+    const t = clock ? clock() : (performance.now() - start) / 1000;
+    const n = Math.floor(t * fps) % frames;
+    if (n !== shown) draw(shown = n);
+    requestAnimationFrame(tick);
+  };
+  tick();
+}
+"""
 
-    requestAnimationFrame(loop);
-  </script>
-</body>
-</html>
+PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Happy New Year Reef by @exa</title>
+<style>body{margin:0;background:#000;display:grid;place-items:center;min-height:100vh}
+canvas{height:min(100vh,calc(100vw*%d/%d))}</style><canvas id="c"></canvas><script>%s
+playFireworks(document.getElementById('c'), %s, Uint8Array.from(atob("%s"), (c) => c.charCodeAt(0)));</script>"""
+
+
+def browser():
+    facts, packed = film()
+    page = Path(__file__).resolve().with_name("fireworks.html")
+    page.write_text(PAGE % (SHOWN * 15, COLS * 9, PLAYER, json.dumps(facts), base64.b64encode(packed).decode()), encoding="utf-8")
+    print(f"wrote {page}")
+    webbrowser.open(page.as_uri())
+
+
+if __name__ == "__main__":
+    try:
+        terminal() if "--terminal" in sys.argv[1:] else browser()
+    except KeyboardInterrupt:
+        pass
