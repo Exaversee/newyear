@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>sunrise.py — 2026 → 2027</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+      background: #050608;
+      overflow: hidden;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      touch-action: manipulation;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100dvh;
+    }
+    .hud {
+      position: fixed;
+      top: max(10px, env(safe-area-inset-top));
+      left: max(10px, env(safe-area-inset-left));
+      z-index: 30;
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      background: rgba(8, 10, 14, 0.72);
+      border: 1px solid rgba(255,255,255,0.14);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      padding: 6px 10px;
+      border-radius: 10px;
+      color: #e5e7eb;
+      font-size: 12px;
+    }
+    .hud button {
+      background: rgba(250, 204, 21, 0.16);
+      color: #fde047;
+      border: 1px solid rgba(250, 204, 21, 0.45);
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+      font-family: inherit;
+    }
+    .hud input[type="range"] {
+      width: clamp(80px, 18vw, 150px);
+      accent-color: #facc15;
+    }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <button id="toggleBtn">Pause</button>
+    <button id="replayBtn">Replay</button>
+    <input id="seek" type="range" min="0" max="10.8" step="0.01" value="0" />
+    <span id="timeLabel">0.0s</span>
+  </div>
+  <canvas id="scene"></canvas>
+
+  <script>
+    const canvas = document.getElementById("scene");
+    const ctx = canvas.getContext("2d");
+
+    const dayCanvas = document.createElement("canvas");
+    const dctx = dayCanvas.getContext("2d");
+
+    const toggleBtn = document.getElementById("toggleBtn");
+    const replayBtn = document.getElementById("replayBtn");
+    const seek = document.getElementById("seek");
+    const timeLabel = document.getElementById("timeLabel");
+
+    const DURATION = 10.8;
+    let playing = true;
+    let simTime = 0;
+    let lastTs = null;
+
+    let W = 0, H = 0, dpr = 1;
+    let SCENE_H = 0, HORIZON_Y = 0, SUN_X = 0, SUN_R = 0, YEAR_Y = 0;
+    let isCompact = false;
+
+    const CODE_LINES = [
+      "@kimseenam.lab / sunrise.py · sun()",
+      "12 def ease(t, a, b):",
+      "13   x = np.clip((t - a) / (b - a), 0, 1)",
+      "14   return x * x * (3 - 2 * x)",
+      "15 def sun(t):",
+      "16     if t < 2.3 or t > 9:",
+      "17         return sinking(t)",
+      "18     return 1.25 * ease(t, 2.3, 4.1) + rest(t)",
+      "19 def color(t):",
+      "20   x = min(t * 2.75, .85 + (10.75 - t) / 1.45)",
+      "21   return max(x, 0) ** 1.7",
+      "22 def evening(t, up):",
+      "23     late = .7 + (1 - up)",
+      "24     fade = 1 - ease(t, .2 + late, 1.6 + late)",
+      "25     return fade * ease(t, 9, 10.9)",
+      "26 def morning(t, up):",
+      "27     dawn = ease(t, 2.1 + .8 * up, 3.1 + .9 * up)",
+      "28     return dawn * ease(t, 9, 10.9)",
+      "29 def night(t, up):",
+      "30     return 1 - evening(t, up) - morning(t, up)",
+      "31 def year(t):",
+      "32     return FROM if t < 1.9 else TO",
+      "33 def zero(text):",
+      "34     return text.index(\"0\")",
+      "35 def lean():",
+      "36     return ease(t, 5.0, 6.3) - ease(t, 9, 10.6)",
+      "37 def message(t, k):",
+      "38     on = ease(t, 1.3 + .035 * k, 3.7 + .035 * k)",
+      "39     return on * ease(t, 9, 9.7)"
+    ];
+
+    function clamp01(v) { return Math.max(0, Math.min(1, v)); }
+    function ease(t, a, b) {
+      const x = clamp01((t - a) / (b - a));
+      return x * x * (3 - 2 * x);
+    }
+    function lerp(a, b, f) { return a + (b - a) * f; }
+    function lerpColor(c1, c2, f) {
+      return [
+        Math.round(lerp(c1[0], c2[0], f)),
+        Math.round(lerp(c1[1], c2[1], f)),
+        Math.round(lerp(c1[2], c2[2], f))
+      ];
+    }
+
+    const dotPatCanvas = document.createElement("canvas");
+    dotPatCanvas.width = 6;
+    dotPatCanvas.height = 6;
+    const dp = dotPatCanvas.getContext("2d");
+    dp.fillStyle = "rgba(255,255,255,0.16)";
+    dp.fillRect(0, 0, 6, 6);
+    dp.fillStyle = "#eef1f7";
+    dp.beginPath();
+    dp.arc(3, 3, 1.75, 0, Math.PI * 2);
+    dp.fill();
+    const dotPattern = ctx.createPattern(dotPatCanvas, "repeat");
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      W = window.innerWidth;
+      H = window.innerHeight;
+      isCompact = W < 680;
+
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const codeRatio = isCompact ? 0.30 : (W < 1024 ? 0.27 : 0.25);
+      const codeH = Math.max(150, Math.min(285, Math.round(H * codeRatio)));
+      SCENE_H = H - codeH;
+      HORIZON_Y = SCENE_H * 0.63;
+
+      const unit = Math.min(W, SCENE_H * 1.15);
+      SUN_R = Math.max(30, Math.min(72, unit * 0.095));
+      YEAR_Y = HORIZON_Y - SUN_R * 1.55;
+      SUN_X = W * 0.5 - SUN_R * 1.05;
+
+      dayCanvas.width = Math.max(1, Math.round(W));
+      dayCanvas.height = Math.max(1, Math.round(SCENE_H));
+    }
+
+    window.addEventListener("resize", resize);
+    resize();
+
+    function getSun(t) {
+      if (t < 1.9) return 0.87 * (1 - ease(t, 0.0, 1.75));
+      if (t < 2.35) return 0;
+      if (t <= 9.0) return ease(t, 2.35, 4.3);
+      return 1 - ease(t, 9.0, 10.6) * 0.45;
+    }
+
+    function getReveal(t) {
+      if (t < 2.65) return 0;
+      if (t <= 8.8) return ease(t, 2.65, 4.15);
+      return 1 - ease(t, 8.8, 10.45);
+    }
+
+    function renderDayScene(t, sunLevel) {
+      dctx.clearRect(0, 0, W, SCENE_H);
+
+      const sky = dctx.createLinearGradient(0, 0, 0, HORIZON_Y);
+      sky.addColorStop(0.0, "#759dd2");
+      sky.addColorStop(0.45, "#adc5e3");
+      sky.addColorStop(0.76, "#e8b4ae");
+      sky.addColorStop(1.0, "#f5c28c");
+      dctx.fillStyle = sky;
+      dctx.fillRect(0, 0, W, HORIZON_Y);
+
+      const cloudDefs = [
+        [0.18, 0.24, 0.20, 0.06], [0.46, 0.19, 0.25, 0.075], [0.78, 0.28, 0.22, 0.065],
+        [0.28, 0.44, 0.26, 0.055], [0.72, 0.48, 0.24, 0.06], [0.10, 0.56, 0.18, 0.048]
+      ];
+      for (const [cx, cy, rx, ry] of cloudDefs) {
+        const px = cx * W + Math.sin(t * 0.22 + cx * 10) * 10;
+        const py = cy * HORIZON_Y;
+        const r = Math.max(40, rx * W);
+        const g = dctx.createRadialGradient(px, py, 4, px, py, r);
+        g.addColorStop(0, "rgba(255, 244, 236, 0.72)");
+        g.addColorStop(1, "rgba(255, 244, 236, 0)");
+        dctx.fillStyle = g;
+        dctx.beginPath();
+        dctx.ellipse(px, py, r, Math.max(16, ry * HORIZON_Y), 0, 0, Math.PI * 2);
+        dctx.fill();
+      }
+
+      const sunY = lerp(HORIZON_Y + SUN_R * 0.9, YEAR_Y, sunLevel);
+      const sGlow = dctx.createRadialGradient(SUN_X, sunY, SUN_R * 0.2, SUN_X, sunY, SUN_R * 2.8);
+      sGlow.addColorStop(0, "rgba(255, 249, 224, 0.98)");
+      sGlow.addColorStop(0.42, "rgba(255, 206, 138, 0.58)");
+      sGlow.addColorStop(1, "rgba(255, 160, 100, 0)");
+      dctx.fillStyle = sGlow;
+      dctx.beginPath();
+      dctx.arc(SUN_X, sunY, SUN_R * 2.8, 0, Math.PI * 2);
+      dctx.fill();
+
+      dctx.save();
+      dctx.beginPath();
+      dctx.rect(0, 0, W, HORIZON_Y);
+      dctx.clip();
+      const discGrad = dctx.createLinearGradient(SUN_X, sunY - SUN_R, SUN_X, sunY + SUN_R);
+      discGrad.addColorStop(0, "#fffdf0");
+      discGrad.addColorStop(1, "#ffd490");
+      dctx.fillStyle = discGrad;
+      dctx.beginPath();
+      dctx.arc(SUN_X, sunY, SUN_R * 1.15, 0, Math.PI * 2);
+      dctx.fill();
+      dctx.restore();
+
+      const sea = dctx.createLinearGradient(0, HORIZON_Y, 0, SCENE_H);
+      sea.addColorStop(0.0, "#d7a9a5");
+      sea.addColorStop(0.28, "#b2a7c0");
+      sea.addColorStop(0.65, "#6b7da8");
+      sea.addColorStop(1.0, "#24304c");
+      dctx.fillStyle = sea;
+      dctx.fillRect(0, HORIZON_Y, W, SCENE_H - HORIZON_Y);
+
+      for (let y = HORIZON_Y + 3; y < SCENE_H - 20; y += 5) {
+        const p = (y - HORIZON_Y) / Math.max(1, SCENE_H - HORIZON_Y);
+        const rw = lerp(SUN_R * 1.4, SUN_R * 3.8, p) * (0.65 + 0.35 * Math.sin(y * 0.38 + t * 5));
+        const a = Math.max(0, 0.56 - p * 0.42) * sunLevel;
+        dctx.fillStyle = `rgba(255, 224, 178, ${a})`;
+        dctx.fillRect(SUN_X - rw / 2 + Math.sin(t * 2.4 + y * 0.12) * 8, y, rw, 2.2);
+      }
+
+      // Brick / tile grid with slight per-brick contrast
+      const bh = 7, bw = 24;
+      for (let y = 0; y < SCENE_H; y += bh) {
+        const row = Math.floor(y / bh);
+        const off = (row % 2) * (bw / 2);
+        dctx.fillStyle = "rgba(22, 28, 45, 0.18)";
+        dctx.fillRect(0, y, W, 1);
+        for (let x = -bw + off; x < W + bw; x += bw) {
+          dctx.fillRect(x, y, 1, bh);
+          const v = Math.sin(row * 17.3 + x * 0.21);
+          if (v > 0.55) {
+            dctx.fillStyle = "rgba(255,255,255,0.045)";
+            dctx.fillRect(x + 1, y + 1, bw - 2, bh - 2);
+            dctx.fillStyle = "rgba(22, 28, 45, 0.18)";
+          }
+        }
+      }
+
+      // Birds
+      const birdA = ease(t, 4.6, 6.2) * (1 - ease(t, 8.8, 9.8));
+      if (birdA > 0.02) {
+        dctx.save();
+        dctx.strokeStyle = `rgba(24, 30, 46, ${birdA * 0.85})`;
+        dctx.lineWidth = 1.6;
+        const flock = [
+          [0.74, 0.40, 1.0], [0.78, 0.38, 0.85], [0.82, 0.43, 0.78],
+          [0.85, 0.40, 0.9], [0.89, 0.44, 0.72], [0.92, 0.41, 0.8],
+          [0.70, 0.46, 0.7], [0.64, 0.50, 0.6], [0.67, 0.52, 0.55]
+        ];
+        for (const [bx, by, sc] of flock) {
+          const x = bx * W - (t - 4.6) * 7;
+          const y = by * HORIZON_Y + Math.sin(t * 1.4 + bx * 20) * 3;
+          const flap = Math.sin(t * 8 + bx * 30) * 4 * sc;
+          dctx.beginPath();
+          dctx.moveTo(x - 8 * sc, y - flap);
+          dctx.quadraticCurveTo(x - 3 * sc, y - 4 * sc, x, y);
+          dctx.quadraticCurveTo(x + 3 * sc, y - 4 * sc, x + 8 * sc, y - flap);
+          dctx.stroke();
+        }
+        dctx.restore();
+      }
+    }
+
+    function renderAsciiBase(t, sunLevel) {
+      ctx.fillStyle = "#040508";
+      ctx.fillRect(0, 0, W, SCENE_H);
+
+      const evening = t < 2.2 ? clamp01(1 - ease(t, 0.2, 1.85)) : (t > 9.0 ? ease(t, 9.0, 10.6) : 0);
+      const night = 1 - evening;
+
+      if (night > 0.1) {
+        ctx.fillStyle = `rgba(255,255,255,${night * 0.92})`;
+        const count = Math.min(180, Math.round(W * 0.18));
+        for (let i = 0; i < count; i++) {
+          const sx = ((i * 173.3) % 1) * W;
+          const sy = ((i * 89.7) % 0.95) * HORIZON_Y;
+          const r = (i % 5 === 0) ? 2.2 : 1.1;
+          ctx.fillRect(sx, sy, r, r);
+        }
+      }
+
+      const stepY = 7;
+      for (let y = 0; y < SCENE_H; y += stepY) {
+        const isSea = y >= HORIZON_Y;
+        const p = isSea ? (y - HORIZON_Y) / Math.max(1, SCENE_H - HORIZON_Y) : y / Math.max(1, HORIZON_Y);
+
+        let col;
+        if (!isSea) {
+          const eCol = lerpColor([62, 24, 34], [242, 128, 72], p);
+          const nCol = [28, 34, 52];
+          col = lerpColor(nCol, eCol, evening);
+        } else {
+          const eCol = lerpColor([228, 120, 74], [38, 22, 34], p);
+          const nCol = lerpColor([42, 50, 82], [18, 20, 34], p);
+          col = lerpColor(nCol, eCol, evening);
+        }
+
+        const density = isSea ? (0.42 + 0.45 * (1 - p)) : (0.16 + 0.65 * evening * p);
+        if (density < 0.08) continue;
+
+        ctx.fillStyle = `rgba(${col[0]},${col[1]},${col[2]},${clamp01(density + 0.22)})`;
+        const barCount = Math.floor((W / 20) * (0.75 + 0.25 * Math.sin(y * 0.7 + t * 0.8)));
+        for (let i = 0; i < barCount; i++) {
+          const bx = ((i * 37.9 + y * 11.3) % W);
+          const bw = 4 + ((i * 13 + y) % 18);
+          ctx.fillRect(bx, y, bw, 2.5);
+        }
+      }
+
+      if (sunLevel > 0.02) {
+        const sunY = lerp(HORIZON_Y + SUN_R * 0.9, YEAR_Y, sunLevel);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, W, HORIZON_Y);
+        ctx.clip();
+        ctx.fillStyle = evening > 0.2 ? "#f8dcc0" : "#e5eaf5";
+        ctx.beginPath();
+        ctx.arc(SUN_X, sunY, SUN_R, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "rgba(20, 14, 18, 0.28)";
+        for (let sy = sunY - SUN_R; sy < sunY + SUN_R; sy += 5) {
+          ctx.fillRect(SUN_X - SUN_R, sy, SUN_R * 2, 1.5);
+        }
+        ctx.restore();
+      }
+    }
+
+    // ASCII transition bars/glyphs along the reveal boundary
+    function renderAsciiTransition(t, reveal) {
+      if (reveal <= 0.01 || reveal >= 0.99) return;
+      const maxR = Math.hypot(W, SCENE_H) * 0.95;
+      const edgeR = reveal * maxR;
+      const band = Math.max(48, SUN_R * 1.4);
+      const glyphs = ["-", "=", "+", "*", "#", ":", "."];
+
+      ctx.save();
+      ctx.font = "11px monospace";
+      ctx.textBaseline = "middle";
+      const step = 14;
+      for (let y = 0; y < SCENE_H; y += step) {
+        for (let x = 0; x < W; x += step) {
+          const dist = Math.hypot(x - SUN_X, y - YEAR_Y);
+          const dEdge = Math.abs(dist - edgeR);
+          if (dEdge > band) continue;
+          const strength = 1 - dEdge / band;
+          const idx = Math.floor((x * 0.13 + y * 0.19 + t * 12) % glyphs.length);
+          ctx.fillStyle = `rgba(235, 215, 195, ${strength * 0.55})`;
+          ctx.fillText(glyphs[Math.abs(idx)], x, y);
+        }
+      }
+      ctx.restore();
+    }
+
+    function drawYearText(t, reveal) {
+      const fontSize = Math.round(SUN_R * 2.55);
+      const is2027 = t >= 1.9;
+      const lastDigit = is2027 ? "7" : "6";
+      const isDayStyle = reveal > 0.45;
+
+      ctx.save();
+      ctx.font = `800 ${fontSize}px Georgia, 'Times New Roman', serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      const slot = SUN_R * 2.08;
+      const x1 = SUN_X - slot;
+      const x2 = SUN_X;
+      const x3 = SUN_X + slot;
+      const x4 = SUN_X + slot * 1.98;
+
+      const fill = isDayStyle ? "#1b2a48" : dotPattern;
+      const stroke = isDayStyle ? "transparent" : "rgba(255,255,255,0.65)";
+      ctx.lineWidth = 2.0;
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = stroke;
+
+      // '2', '2', '6/7'
+      for (const [ch, x] of [["2", x1], ["2", x3], [lastDigit, x4]]) {
+        ctx.fillText(ch, x, YEAR_Y);
+        if (!isDayStyle) ctx.strokeText(ch, x, YEAR_Y);
+      }
+
+      // '0': faded during 2026 sink (0.4s..1.8s), hidden at gap (1.8s..2.8s), solid navy in 2027
+      let zeroAlpha = 0;
+      if (t < 1.8) {
+        zeroAlpha = 1 - ease(t, 0.3, 1.75);
+      } else if (t >= 2.85) {
+        zeroAlpha = ease(t, 2.85, 3.85) * (1 - ease(t, 9.2, 10.3));
+      }
+      if (zeroAlpha > 0.02) {
+        ctx.globalAlpha = zeroAlpha;
+        ctx.fillStyle = isDayStyle ? "#1b2a48" : dotPattern;
+        ctx.fillText("0", x2, YEAR_Y);
+        if (!isDayStyle) ctx.strokeText("0", x2, YEAR_Y);
+        ctx.globalAlpha = 1;
+      }
+      ctx.restore();
+
+      // "happy new year"
+      const phrase = "happy new year";
+      const baseAlpha = 1 - ease(t, 9.0, 9.8);
+      if (t > 3.1 && baseAlpha > 0.01) {
+        const pSize = Math.round(SUN_R * 0.88);
+        ctx.save();
+        ctx.font = `700 ${pSize}px Georgia, 'Times New Roman', serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const stepX = pSize * 0.62;
+        const startX = W * 0.5 - ((phrase.length - 1) * stepX) / 2;
+        const py = Math.max(54, YEAR_Y - SUN_R * 2.55);
+
+        for (let k = 0; k < phrase.length; k++) {
+          const chAlpha = ease(t, 3.1 + k * 0.07, 3.7 + k * 0.07) * baseAlpha;
+          if (chAlpha <= 0.01) continue;
+          ctx.globalAlpha = chAlpha;
+          ctx.fillStyle = "#192642";
+          ctx.fillText(phrase[k], startX + k * stepX, py);
+        }
+        ctx.restore();
+      }
+    }
+
+    function drawCouple(t) {
+      const lean = ease(t, 5.0, 6.3) - ease(t, 9.0, 10.6);
+      const scale = Math.max(0.8, Math.min(1.4, Math.min(W, SCENE_H * 1.1) / 510));
+      const baseY = SCENE_H + 2;
+      const cx = SUN_X + SUN_R * 0.12;
+
+      ctx.save();
+      ctx.fillStyle = "#07080d";
+
+      // Grassy hill
+      ctx.beginPath();
+      ctx.moveTo(0, baseY);
+      ctx.lineTo(0, SCENE_H - 16 * scale);
+      ctx.quadraticCurveTo(W * 0.25, SCENE_H - 34 * scale, W * 0.52, SCENE_H - 26 * scale);
+      ctx.quadraticCurveTo(W * 0.78, SCENE_H - 18 * scale, W, SCENE_H - 8 * scale);
+      ctx.lineTo(W, baseY);
+      ctx.closePath();
+      ctx.fill();
+
+      // Dense grass blades
+      ctx.strokeStyle = "#07080d";
+      ctx.lineWidth = 1.6;
+      for (let gx = 3; gx < W; gx += 5) {
+        const tCurve = gx / W;
+        const gy = SCENE_H - (16 + Math.sin(tCurve * Math.PI) * 13) * scale;
+        const gh = (5 + ((gx * 23) % 13)) * scale;
+        const tilt = ((gx % 5) - 2) * 2.6 * scale;
+        ctx.beginPath();
+        ctx.moveTo(gx, gy + 4);
+        ctx.lineTo(gx + tilt, gy - gh);
+        ctx.stroke();
+      }
+
+      ctx.save();
+      ctx.translate(cx, SCENE_H - 22 * scale);
+      ctx.scale(scale, scale);
+
+      // Guy (left)
+      ctx.save();
+      ctx.translate(-20, 0);
+      ctx.beginPath();
+      ctx.moveTo(-36, 26);
+      ctx.bezierCurveTo(-37, -18, -33, -50, -21, -64);
+      ctx.bezierCurveTo(-14, -72, -5, -74, 2, -74);
+      ctx.bezierCurveTo(13, -74, 23, -70, 29, -60);
+      ctx.bezierCurveTo(35, -48, 33, -16, 30, 26);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillRect(-8, -85, 16, 17);
+      ctx.beginPath();
+      ctx.ellipse(0, -98, 16, 18, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(-1, -106, 17, 11, -0.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Girl (right — leans directly onto his shoulder/head)
+      ctx.save();
+      ctx.translate(16, 3);
+      ctx.rotate(-lean * 0.26);
+      ctx.beginPath();
+      ctx.moveTo(-26, 24);
+      ctx.bezierCurveTo(-27, -14, -24, -40, -16, -54);
+      ctx.bezierCurveTo(-10, -62, -2, -64, 4, -64);
+      ctx.bezierCurveTo(13, -64, 21, -59, 25, -48);
+      ctx.bezierCurveTo(29, -34, 27, -10, 26, 24);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillRect(-5.5, -75, 11, 15);
+      ctx.save();
+      ctx.translate(-3, -74);
+      ctx.rotate(-lean * 0.34);
+      ctx.beginPath();
+      ctx.ellipse(0, -14, 14, 15.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(2, -19, 14.5, 10.5, 0.15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(13, -24, 8.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.restore();
+
+      ctx.restore();
+      ctx.restore();
+    }
+
+    function drawCodePanel(t, sunLevel) {
+      const barY = SCENE_H;
+      const barH = 26;
+
+      ctx.fillStyle = "#08090c";
+      ctx.fillRect(0, barY, W, barH);
+      const yr = t < 1.9 ? 2026 : 2027;
+      ctx.fillStyle = "#e5e7eb";
+      ctx.font = `${isCompact ? 11.5 : 12.5}px ui-monospace, Menlo, Consolas, monospace`;
+      ctx.fillText(
+        `${t.toFixed(1)}s   sun ${Math.round(sunLevel * 100)}%   year ${yr}`,
+        14,
+        barY + 17
+      );
+
+      ctx.fillStyle = "#0b0d12";
+      ctx.fillRect(0, barY + barH, W, H - barY - barH);
+
+      const codeAreaH = H - barY - barH;
+      const lineH = isCompact ? 18 : 20;
+      const visibleLines = Math.max(4, Math.floor((codeAreaH - 18) / lineH));
+      const activeIdx = Math.min(
+        CODE_LINES.length - 1,
+        Math.floor((t / DURATION) * CODE_LINES.length)
+      );
+      const start = Math.max(0, activeIdx - Math.floor(visibleLines * 0.3));
+
+      ctx.font = `${isCompact ? 11.5 : 12.5}px ui-monospace, Menlo, Consolas, monospace`;
+      for (let i = 0; i < visibleLines; i++) {
+        const idx = start + i;
+        if (idx >= CODE_LINES.length) break;
+        const y = barY + barH + 20 + i * lineH;
+        if (idx === activeIdx) {
+          ctx.fillStyle = "rgba(250, 204, 21, 0.14)";
+          ctx.fillRect(0, y - 13, W, lineH);
+          ctx.fillStyle = "#fde047";
+        } else {
+          ctx.fillStyle = "#a1a9b8";
+        }
+        ctx.fillText(CODE_LINES[idx], 14, y);
+      }
+    }
+
+    function renderFrame(t) {
+      const sunLevel = getSun(t);
+      const reveal = getReveal(t);
+
+      renderAsciiBase(t, sunLevel);
+
+      if (reveal > 0.01) {
+        renderDayScene(t, sunLevel);
+        ctx.save();
+        const maxR = Math.hypot(W, SCENE_H) * 0.95;
+        ctx.beginPath();
+        ctx.arc(SUN_X, YEAR_Y, reveal * maxR, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.drawImage(dayCanvas, 0, 0);
+        ctx.restore();
+      }
+
+      renderAsciiTransition(t, reveal);
+      drawYearText(t, reveal);
+      drawCouple(t);
+      drawCodePanel(t, sunLevel);
+    }
+
+    function loop(ts) {
+      if (lastTs === null) lastTs = ts;
+      const dt = (ts - lastTs) / 1000;
+      lastTs = ts;
+
+      if (playing) {
+        simTime += dt;
+        if (simTime > DURATION) simTime = 0;
+        seek.value = simTime.toFixed(2);
+      }
+      timeLabel.textContent = `${simTime.toFixed(1)}s`;
+      renderFrame(simTime);
+      requestAnimationFrame(loop);
+    }
+
+    toggleBtn.addEventListener("click", () => {
+      playing = !playing;
+      toggleBtn.textContent = playing ? "Pause" : "Play";
+    });
+    replayBtn.addEventListener("click", () => {
+      simTime = 0;
+      playing = true;
+      toggleBtn.textContent = "Pause";
+    });
+    seek.addEventListener("input", () => {
+      simTime = parseFloat(seek.value);
+      playing = false;
+      toggleBtn.textContent = "Play";
+    });
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
