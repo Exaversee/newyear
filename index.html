@@ -4,7 +4,7 @@
 canvas#c{height:min(100vh,calc(100vw*1320/1080))}</style>
 <canvas id="c"></canvas>
 <video id="catSrc" src="https://exaversee.github.io/newyear/cat.mp4" muted playsinline preload="auto" crossorigin="anonymous" style="display:none"></video>
-<canvas id="catOverlay" style="position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;opacity:0.96;mix-blend-mode:screen;z-index:20"></canvas>
+<canvas id="catOverlay" style="position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;opacity:0.98;mix-blend-mode:screen;z-index:20"></canvas>
 <script>
 async function playFireworks(canvas, film, packed, clock) {
   const { cols, rows, fps, frames, glyphs, palette } = film, size = cols * rows;
@@ -74,13 +74,17 @@ playFireworks(document.getElementById('c'), {"cols": 120, "rows": 88, "fps": 30,
   const wctx = work.getContext("2d", { willReadFrequently: true });
 
   const GLYPHS = " .':,-\\|/~=_+xo*%&#@";
-  const cols = 48, rows = 34;
+  const cols = 64, rows = 46;
   work.width = cols;
   work.height = rows;
 
   const resize = () => {
-    out.width = window.innerWidth;
-    out.height = window.innerHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    out.width = Math.floor(window.innerWidth * dpr);
+    out.height = Math.floor(window.innerHeight * dpr);
+    out.style.width = window.innerWidth + "px";
+    out.style.height = window.innerHeight + "px";
+    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
   resize();
   window.addEventListener("resize", resize);
@@ -102,7 +106,7 @@ playFireworks(document.getElementById('c'), {"cols": 120, "rows": 88, "fps": 30,
 
   function drawCorner(px, x, y, cw, ch, flipX) {
     octx.save();
-    octx.font = `bold ${Math.max(8, ch * 1.08)}px monospace`;
+    octx.font = `bold ${Math.max(6, ch * 1.15)}px "JetBrains Mono", Menlo, Consolas, monospace`;
     octx.textAlign = "center";
     octx.textBaseline = "middle";
 
@@ -114,14 +118,14 @@ playFireworks(document.getElementById('c'), {"cols": 120, "rows": 88, "fps": 30,
         if (G > 105 && G - Math.max(R, B) > 32) continue;
 
         const lum = (0.299 * R + 0.587 * G + 0.114 * B) / 255;
-        if (lum < 0.14) continue;
+        if (lum < 0.12) continue;
 
         const g = GLYPHS[Math.min(GLYPHS.length - 1, Math.floor(lum * (GLYPHS.length - 1)))];
         if (g === " ") continue;
 
-        octx.fillStyle = lum > 0.72
-          ? "rgba(255, 234, 172, 0.96)"
-          : (lum > 0.42 ? "rgba(235, 148, 58, 0.90)" : "rgba(220, 56, 82, 0.80)");
+        octx.fillStyle = lum > 0.68
+          ? "rgba(255, 238, 185, 0.98)"
+          : (lum > 0.38 ? "rgba(240, 158, 66, 0.92)" : "rgba(225, 62, 88, 0.85)");
         octx.fillText(g, x + (c + 0.5) * cw, y + (r + 0.5) * ch);
       }
     }
@@ -129,7 +133,7 @@ playFireworks(document.getElementById('c'), {"cols": 120, "rows": 88, "fps": 30,
   }
 
   function render() {
-    octx.clearRect(0, 0, out.width, out.height);
+    octx.clearRect(0, 0, window.innerWidth, window.innerHeight);
 
     if (!videoFailed && vid.readyState >= 2) {
       ensurePlay();
@@ -141,9 +145,9 @@ playFireworks(document.getElementById('c'), {"cols": 120, "rows": 88, "fps": 30,
       const isPhone = vw <= 600;
       const isTablet = vw > 600 && vw <= 1024;
 
-      const padX = rect.width * (isPhone ? 0.025 : 0.03);
-      const padY = rect.height * (isPhone ? 0.065 : (isTablet ? 0.075 : 0.08));
-      const boxW = rect.width * (isPhone ? 0.35 : (isTablet ? 0.28 : 0.24));
+      const padX = rect.width * (isPhone ? 0.018 : (isTablet ? 0.025 : 0.03));
+      const padY = rect.height * (isPhone ? 0.06 : (isTablet ? 0.07 : 0.075));
+      const boxW = rect.width * (isPhone ? 0.43 : (isTablet ? 0.35 : 0.30));
       const boxH = boxW * (rows / cols) * 0.85;
       const cw = boxW / cols;
       const ch = boxH / rows;
