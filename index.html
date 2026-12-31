@@ -3,16 +3,15 @@
 <style>body{margin:0;background:#000;display:grid;place-items:center;min-height:100vh;overflow:hidden}
 canvas#c{height:min(100vh,calc(100vw*1320/1080))}</style>
 <canvas id="c"></canvas>
-<video id="catSrc" src="https://exaversee.github.io/newyear/cat.mp4" muted playsinline preload="auto" style="display:none"></video>
+<video id="catSrc" src="https://exaversee.github.io/newyear/cat.mp4" muted playsinline preload="auto" crossorigin="anonymous" style="display:none"></video>
 <canvas id="catOverlay" style="position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;opacity:0.96;mix-blend-mode:screen;z-index:20"></canvas>
 <script>
-// Plays the frames that fireworks.py worked out: one byte for the character and one for the colour of every cell.
 async function playFireworks(canvas, film, packed, clock) {
   const { cols, rows, fps, frames, glyphs, palette } = film, size = cols * rows;
   const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate'));
   const cells = new Uint8Array(await new Response(stream).arrayBuffer());
-  for (let i = 2 * size; i < cells.length; i++) cells[i] ^= cells[i - 2 * size];  // stored as changes
-  const w = 9, h = 15, sheet = document.createElement('canvas');                 // every character in every colour
+  for (let i = 2 * size; i < cells.length; i++) cells[i] ^= cells[i - 2 * size];
+  const w = 9, h = 15, sheet = document.createElement('canvas');
   const wide = Math.min(innerWidth, innerHeight * cols * w / (rows * h)) * devicePixelRatio, k = wide > 1400 ? 2 : 1;
   sheet.width = glyphs.length * w * k; sheet.height = palette.length * h * k;
   const s = sheet.getContext('2d');
@@ -28,7 +27,7 @@ async function playFireworks(canvas, film, packed, clock) {
   });
   canvas.width = cols * w * k; canvas.height = rows * h * k;
   const c = canvas.getContext('2d'), copy = () => document.createElement('canvas').getContext('2d');
-  const ink = copy(), near = copy(), far = copy();                               // the characters, two sizes of glow
+  const ink = copy(), near = copy(), far = copy();
   ink.canvas.width = canvas.width; ink.canvas.height = canvas.height;
   near.canvas.width = canvas.width / (4 * k); near.canvas.height = canvas.height / (4 * k);
   far.canvas.width = canvas.width / (20 * k); far.canvas.height = canvas.height / (20 * k);
@@ -93,11 +92,13 @@ playFireworks(document.getElementById('c'), {"cols": 120, "rows": 88, "fps": 30,
     if (started || videoFailed) return;
     started = true;
     vid.loop = true;
-    vid.play().catch(() => {});
+    vid.muted = true;
+    vid.play().catch(() => { started = false; });
   };
 
   vid.addEventListener("canplay", ensurePlay, { once: true });
   vid.addEventListener("error", () => { videoFailed = true; });
+  window.addEventListener("pointerdown", ensurePlay, { passive: true });
 
   function drawCorner(px, x, y, cw, ch, flipX) {
     octx.save();
@@ -136,9 +137,13 @@ playFireworks(document.getElementById('c'), {"cols": 120, "rows": 88, "fps": 30,
       const px = wctx.getImageData(0, 0, cols, rows).data;
 
       const rect = srcCanvas.getBoundingClientRect();
-      const padX = rect.width * 0.03;
-      const padY = rect.height * 0.090;
-      const boxW = rect.width * 0.50;
+      const vw = window.innerWidth;
+      const isPhone = vw <= 600;
+      const isTablet = vw > 600 && vw <= 1024;
+
+      const padX = rect.width * (isPhone ? 0.025 : 0.03);
+      const padY = rect.height * (isPhone ? 0.065 : (isTablet ? 0.075 : 0.08));
+      const boxW = rect.width * (isPhone ? 0.35 : (isTablet ? 0.28 : 0.24));
       const boxH = boxW * (rows / cols) * 0.85;
       const cw = boxW / cols;
       const ch = boxH / rows;
